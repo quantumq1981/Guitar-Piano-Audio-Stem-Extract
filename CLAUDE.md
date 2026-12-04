@@ -157,8 +157,9 @@ two were refused on measurements that are written up in that doc's last section.
   is set) takes peak to 782 MiB and released-idle to 127 MiB but doubles window time to 4.6–5.2 s —
   refused. Worth revisiting only on a genuinely small box, as one `Environment=` line.
 
-448 tests pass (was 289 at the branch's start), typecheck and `build:web` clean. Items 1–3 shipped as
-PR #35 (merged); 4–7 and the REAPER path fix follow in the next PR.
+456 tests pass (was 289 at the branch's start), typecheck and `build:web` clean. Items 1–3 shipped
+as PR #35, items 4–7 plus both Codex findings (the `quoteReaperPath` fix and completed-older-run
+access) as PR #36. Both merged 2026-12-04.
 
 ## Status (2026-12-04) — external review, the input-scale measurement, and the origin guard
 - `docs/REVIEW-STEMDECK-2026-12-04.md`: StemDeck 0.21.0 (an AGPL-3.0 desktop stem app, read in full)

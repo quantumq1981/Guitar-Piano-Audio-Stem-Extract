@@ -203,8 +203,8 @@ named — a new model artifact means new sha pins, a parity gate and a CI matrix
 | 2 | **DAW project file** beside the stems (`.rpp`) | Our users are guitarists and pianists; "open all six stems lined up in REAPER" is one pure function away. A relative `FILE` resolves against the project's folder, so no absolute paths | S: a pure string builder in core + a button; no zip writer needed if it saves beside the stems | Recommended, cheapest real feature |
 | 3 | **BS.1770 two-gate loudness** instead of plain RMS | `analyze.ts` averages a stem over its silence and bleed, so a guitar that enters at the chorus reads 20 dB quiet. The two gates (absolute −70 LUFS, relative −10 LU) measure a stem *where it is playing*. Also fixes the parity report's known weakness — a −63 dB stem's SNR currently measures how quiet it is | M: K-filter + gated LTAS in core, wire into `analyze.ts` and `compare-models.ts` | Recommended |
 | 4 | **Loudness-targeted export with a true-peak limiter** | `buildMixdown` measures a peak and warns; a practice mix wants a target and no clipping. Their chain is worth copying as a *sequence*: measure → compress → gain → oversampled limiter → re-measure → one correction pass (a compressor lowers loudness, so a gain computed before it lands ~0.4 LU short) | M: needs 4× oversampled true peak; shares the K-filter with #3 | After #3 |
-| 5 | **Idle model unload** on the server | An idle ORT session holds 1.5–2.4 GiB. On the free Oracle A1 that is most of the box. Theirs measured 1.46 GB idle on CPU and gives it back after N minutes, with an `in_use()` lock so an unload cannot land under a job | S–M, and the locking is the whole difficulty — their notes describe the exact race | Worth it for the VM tier |
-| 6 | **Write all six stems even in Quick** | The graph emits six whatever we ask for; Quick *sums* guitar and piano into `other` and throws them away, so "add guitar later" is a full re-run — ten minutes on a phone. Writing six costs disk (~252 MB vs 168 MB for 4 minutes), not compute | S, gated on the storage budget we already compute | Decide with the quota numbers |
+| 5 | **Idle model unload** on the server | ~~An idle ORT session holds 1.5–2.4 GiB~~ | S–M | **Measured and refused — see below** |
+| 6 | **Write all six stems even in Quick** | The graph emits six whatever we ask for; Quick *sums* guitar and piano into `other` and throws them away, so "add guitar later" is a full re-run — ten minutes on a phone. Writing six costs disk (~252 MB vs 168 MB for 4 minutes), not compute | S, gated on the storage budget we already compute | **Refused as scoped — see below** |
 | 7 | **Probe what this FFmpeg can encode** | Refuse an OGG or transposed export with a clear message instead of failing the render; theirs caches the probe per binary identity | S | Low priority, cheap |
 
 ### Projects, not quick wins
@@ -270,3 +270,63 @@ python3 scripts/measure_input_scale.py models/candidate-memory.onnx "<a song>.mp
 
 Finding 3's harness is not kept: it is 80 lines of throwaway page plus a Playwright driver, and
 its result is "do nothing". The numbers are in the table above.
+
+---
+
+## What was built, and what the measurements refused (2026-12-04, after the review)
+
+Items 1–4 of the quick-win table were built: the REAPER project file, BS.1770 two-gate
+loudness, loudness-targeted export with a 4× oversampled true-peak meter, and per-chunk
+unit-std input scaling. Items 5 and 6 were measured first, and both came back against the
+proposal as written.
+
+### Item 6 — "write all six stems even in Quick": refused, and the choice made informed instead
+
+Quick's only benefit is disk. `buildProjection` sums guitar and piano into `other` and the
+graph emits six whatever is asked, so the inference is identical, and `planFor` carries
+`etaSec: i.estimateSec` with no scope term — the app already reports the same wait for both.
+Someone who picks Quick is therefore picking it to save space, because that is the single
+thing it buys. Writing six anyway negates the reason the option exists, and does so worst
+where it hurts: a 4-minute song costs **339 MB at four stems and 466 MB at six** [M, via the
+repo's own `runStorageNeed`], and at 8 minutes six stems plus the model is **1061 MB against
+Safari's 1074 MB quota**.
+
+What the user was actually missing is not stems but two facts, both now shown at the point of
+choice, with each option carrying its own storage figure: Quick is irreversible without
+another full run, and six stems cost space rather than time.
+
+### Item 5 — "idle model unload": refused on measurement
+
+`packages/server/scripts/measure-residency.ts` reproduces it. x86_64, 4 threads, Stage IV
+primary [M]:
+
+| | session loaded | session released | given back |
+|---|---|---|---|
+| idle RSS | 530–750 MiB | 330–650 MiB | 100–290 MiB per release |
+| peak during inference | 1.3 GiB | — | — |
+| reload on the next job | — | — | 3.0–3.7 s |
+
+The premise is wrong for this build. An idle session does not hold 1.5–2.4 GiB; it holds
+530–750 MiB, and a release gives back of the order of 150 MiB because 330 MiB or more is
+retained by the allocator whatever we do. The 2.4 GiB in our own notes is the *peak during
+inference* with the arena on, not an idle figure — the proposal read a peak as a residency.
+
+Three further reasons, any one of which would be enough:
+
+- **The box has 24 GB.** On the Ampere A1 the saving is 0.6% of the machine, and
+  `deploy/oracle/README.md` already says there is plenty of headroom. Unloading does nothing
+  for the 1.3 GiB *peak*, which is the number that decides whether a box OOMs.
+- **It works against the deployment it was proposed for.** Oracle reclaims Always Free
+  instances whose CPU, network *and* memory all stay under 20% for 7 days. Lowering idle
+  memory on that tier makes reclamation more likely, not less.
+- **The lock is worse than the item assumes.** The lease cannot span a `run()` call: between
+  two windows a job spends seconds to minutes in decode and encode, awaiting ffmpeg, which is
+  exactly when an idle timer would fire. It has to span the whole pipeline, which means
+  threading a lease through `JobWorker` for a saving of 150 MiB.
+
+The other lever was measured and is also refused. Setting `MALLOC_TRIM_THRESHOLD_` or
+`MALLOC_MMAP_THRESHOLD_` to 128 KiB (glibc stops auto-tuning *both* as soon as either is set,
+so the two give identical numbers) takes peak to **782 MiB** and released-idle to **127 MiB** —
+and takes a window from **2.4–2.9 s to 4.6–5.2 s**. Inference time is the server's primary
+metric; paying 2× for memory nobody is short of is the wrong trade. Worth revisiting only on a
+genuinely small box, where it is a one-line `Environment=` in the systemd unit, not code.

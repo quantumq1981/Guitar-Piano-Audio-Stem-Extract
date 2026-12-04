@@ -32,10 +32,13 @@
  * explicitly rather than left to the caller:
  *
  * - **Quoting.** REAPER has no backslash escape. A string is wrapped in whichever of
- *   `"`, `'` or a backtick it does not itself contain (`quoteReaperString`), and a
- *   string containing all three has its backticks folded to apostrophes, which is
- *   what REAPER itself does. A naive writer breaks on the first song title with an
- *   apostrophe in it.
+ *   `"`, `'` or a backtick it does not itself contain. A naive writer breaks on the
+ *   first song title with an apostrophe in it. Display text and file paths then part
+ *   ways: `quoteReaperString` tidies a name nobody resolves (whitespace collapsed,
+ *   backticks folded to apostrophes when all three delimiters are present, which is
+ *   what REAPER itself does), while `quoteReaperPath` preserves a `FILE` path
+ *   character for character and refuses what it cannot represent — REAPER resolves
+ *   that path byte for byte, so tidying it gives an item that is silently offline.
  * - **Sample rate.** `SAMPLERATE` must be the rate the stem files are actually at,
  *   never an AudioContext's rate and never `MODEL_SAMPLE_RATE` — the same trap that
  *   detuned exported stems by 8.8% (see `stemToWavBlob`). It is required, not
@@ -163,11 +166,41 @@ export function reaperColor(rgb: readonly [number, number, number]): number {
  */
 export function quoteReaperString(value: string): string {
   const flat = sanitiseLine(value);
-  if (flat.length > 0 && /^[A-Za-z0-9_.+#@-]+$/.test(flat)) return flat;
-  if (!flat.includes('"')) return `"${flat}"`;
-  if (!flat.includes("'")) return `'${flat}'`;
-  if (!flat.includes('`')) return `\`${flat}\``;
+  const quoted = delimit(flat);
+  if (quoted !== null) return quoted;
+  // Display text only: REAPER itself rewrites backticks on save, and nothing resolves
+  // a track name, so a lossy fallback is better than refusing to write the project.
   return `\`${flat.replace(/`/g, "'")}\``;
+}
+
+/**
+ * Quotes a file path, preserving every character of it.
+ *
+ * Unlike a track name, a `FILE` path is RESOLVED: REAPER looks for exactly these bytes
+ * next to the project, so the cosmetic tidying `quoteReaperString` does — collapsing
+ * runs of whitespace, turning control characters into spaces — would point the item at
+ * a file that does not exist. `stemFilename` builds `${base} - ${stem}.wav`, so a song
+ * called "My  Song" really does save a WAV with two spaces in it.
+ *
+ * A name holding all three delimiters cannot be represented at all. Here that throws
+ * rather than falling back, because the fallback rewrites the name, and a clear error
+ * naming the file beats a project whose items are silently offline.
+ */
+export function quoteReaperPath(value: string): string {
+  const quoted = delimit(value);
+  if (quoted === null) {
+    throw new RangeError(`This file name cannot be written to a REAPER project: it contains a quote, an apostrophe and a backtick: ${JSON.stringify(value)}`);
+  }
+  return quoted;
+}
+
+/** The delimiter cascade, in REAPER's own order; null when the value holds all three. */
+function delimit(value: string): string | null {
+  if (value.length > 0 && /^[A-Za-z0-9_.+#@-]+$/.test(value)) return value;
+  if (!value.includes('"')) return `"${value}"`;
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('`')) return `\`${value}\``;
+  return null;
 }
 
 /**
@@ -271,7 +304,7 @@ export function buildReaperProject(tracks: readonly ReaperTrack[], opts: ReaperP
     field(3, `IGUID ${itemGuid}`);
     field(3, `GUID ${itemGuid}`);
     open(3, 'SOURCE WAVE');
-    field(4, `FILE ${quoteReaperString(file)}`);
+    field(4, `FILE ${quoteReaperPath(file)}`);
     close(3);
     close(2);
     close(1);

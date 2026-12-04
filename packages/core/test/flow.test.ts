@@ -13,6 +13,7 @@ import {
   planFor,
   problemCopy,
   runStorageNeed,
+  scopeChoices,
   scopeOptions,
   screenFor,
   usableScope,
@@ -100,6 +101,53 @@ describe('scope choices', () => {
     expect(usableScope('guitar', false)).toBe('full');
     expect(usableScope('guitar', true)).toBe('guitar');
     expect(usableScope('quick', false)).toBe('quick');
+  });
+});
+
+describe('scopeChoices', () => {
+  const choices = (over: Partial<PlanInput> = {}) => scopeChoices({ ...basePlanInput(), decision: route(), durationSec: 240, ...over });
+
+  it('prices every choice on the disk path, so the two can be compared before one is picked', () => {
+    const got = choices({ modelCached: true });
+    const quick = got.find((c) => c.scope === 'quick')!;
+    const full = got.find((c) => c.scope === 'full')!;
+    const io = PRIMARY_SEPARATION_MODEL.io!;
+    const need = (stems: number) => runStorageNeed(240 * io.sampleRate, stems, { sampleRate: io.sampleRate, channels: io.channels, sampleFormat: 'pcm24' }).total;
+    expect(quick.storageBytes).toBe(need(4));
+    expect(full.storageBytes).toBe(need(6));
+    // The whole decision: two more stems cost space and nothing else.
+    expect(full.storageBytes! - quick.storageBytes!).toBeGreaterThan(0);
+  });
+
+  it('agrees with the number planFor puts under the start button, download included', () => {
+    for (const scope of ['quick', 'full'] as const) {
+      const fromChoice = choices({ modelCached: false }).find((c) => c.scope === scope)!.storageBytes;
+      const fromPlan = planFor({ ...basePlanInput(), scope, modelCached: false, durationSec: 240, decision: route({ scope }) }).storageBytes;
+      expect(fromChoice).toBe(fromPlan);
+      expect(fromChoice).toBeGreaterThan(downloadBytes(PRIMARY_SEPARATION_MODEL)!);
+    }
+  });
+
+  it('prices nothing when the run stores nothing on this device', () => {
+    // Server-routed: the stems come back over the network and this device writes none of them.
+    const server = choices({ serverConfigured: true, decision: route({ caps: { ...iphone, opfsWritable: false }, scope: 'guitar' }), scope: 'guitar' });
+    for (const c of server) expect(c.storageBytes).toBeNull();
+    // Unknown duration: no frame count, so no honest figure to show.
+    for (const c of choices({ durationSec: null })) expect(c.storageBytes).toBeNull();
+    for (const c of choices({ decision: null })) expect(c.storageBytes).toBeNull();
+  });
+
+  it('offers only what this build can deliver, keeping scopeOptions as the one list', () => {
+    expect(choices().map((c) => c.scope)).toEqual(scopeOptions(false).map((o) => o.scope));
+    expect(choices({ serverConfigured: true }).map((c) => c.scope)).toEqual(scopeOptions(true).map((o) => o.scope));
+  });
+
+  it('tells the user both facts a stem count turns on', () => {
+    const got = scopeOptions(false);
+    // Quick is irreversible without another full run - the model sums guitar and piano away.
+    expect(got.find((o) => o.scope === 'quick')!.summary).toMatch(/running the song again/);
+    // And six stems are not slower, which is why space is the only thing being traded.
+    expect(got.find((o) => o.scope === 'full')!.summary).toMatch(/costs space, not time/);
   });
 });
 

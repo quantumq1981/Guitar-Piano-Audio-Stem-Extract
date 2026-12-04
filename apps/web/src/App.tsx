@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Nav } from '@stemsplit/core';
-import { REASON_COPY, formatBytes, scopeOption, scopeOptions, screenFor } from '@stemsplit/core';
+import { REASON_COPY, formatBytes, scopeChoices, scopeOption, screenFor } from '@stemsplit/core';
 import { ChooseStems } from './components/ChooseStems.tsx';
 import { MixerCheck } from './components/MixerCheck.tsx';
 import { GpuDiagnostics } from './components/GpuDiagnostics.tsx';
@@ -78,7 +78,7 @@ export function App() {
           fileName={s.file.name}
           fileBytes={s.file.size}
           durationSec={s.duration}
-          options={scopeOptions(s.serverConfigured)}
+          options={s.scopeChoices}
           scope={s.scope}
           onScope={s.setScope}
           plan={s.plan}

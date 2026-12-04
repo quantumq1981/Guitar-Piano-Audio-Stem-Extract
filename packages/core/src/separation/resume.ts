@@ -16,7 +16,18 @@ import { planChunks } from '../dsp/chunking.ts';
 import { WAV_HEADER_BYTES, bytesPerSample, type WavFormat, type WavSampleFormat } from '../codec/wav.ts';
 import type { FrameSource } from './engine.ts';
 
-export const RUN_MANIFEST_VERSION = 1;
+/**
+ * 2 since 2026-12-04: segments are scaled to unit standard deviation before
+ * inference (`input-scale.ts`). A run stored under version 1 holds stems produced
+ * the old way, so RESUMING into it would splice two conventions together at the seam:
+ * `isRunManifest` rejects those manifests and the disk store offers deletion instead.
+ *
+ * It binds resumption only. A run an older version FINISHED is still opened and played
+ * — it runs no more inference, so there is no convention left to mix, and refusing it
+ * would leave the user's intact stems reachable by nothing but the Delete button. That
+ * is what `parseStoredManifest` is for.
+ */
+export const RUN_MANIFEST_VERSION = 2;
 export const RUN_MANIFEST_FILE = 'run.json';
 export const RUN_INPUT_FILE = 'input.f32';
 /** Input samples are float32, little-endian, interleaved by frame: lossless, and one read per window. */
@@ -46,13 +57,35 @@ export interface RunManifest {
   readonly createdAt: string;
 }
 
+/**
+ * A manifest as read from disk, which may have been written by an older version of
+ * the app. Identical to `RunManifest` but for `version`, which is whatever was stored.
+ */
+export interface StoredRunManifest extends Omit<RunManifest, 'version'> {
+  readonly version: number;
+}
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
 /** Type guard for a parsed `run.json`. Anything malformed is rejected, never coerced. */
 export function isRunManifest(v: unknown): v is RunManifest {
-  if (!isObject(v) || v['version'] !== RUN_MANIFEST_VERSION) return false;
+  return isStoredRunManifest(v) && v.version === RUN_MANIFEST_VERSION;
+}
+
+/**
+ * A manifest whose SHAPE is valid, whatever version wrote it.
+ *
+ * Every version so far has carried the same fields — 2 differs from 1 only in the
+ * number — so an older manifest still says truthfully how many frames the song had
+ * and which stems were written. That is all a caller needs to decide whether the
+ * stems on disk are COMPLETE, which no version check should stand in the way of:
+ * a finished run runs no more inference, so there is no convention left to mix.
+ * Resuming is the opposite case and must stay pinned to the current version.
+ */
+export function isStoredRunManifest(v: unknown): v is StoredRunManifest {
+  if (!isObject(v) || !isPositiveInt(v['version'])) return false;
   const source = v['source'];
   const stems = v['stems'];
   const overlap = v['overlapRatio'];
@@ -67,6 +100,22 @@ export function isRunManifest(v: unknown): v is RunManifest {
     isPositiveInt(v['threads']) && typeof v['createdAt'] === 'string';
 }
 
+/**
+ * The `version` of a stored manifest, without validating anything else.
+ *
+ * Only so a caller can tell "written by an older version of this app" apart from
+ * "corrupt", and say so. Never use it to decide a run is resumable.
+ */
+export function runManifestVersion(text: string): number | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    const v = isObject(value) ? value['version'] : undefined;
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Parses `run.json` text; null when it is not valid JSON or not a RunManifest. */
 export function parseRunManifest(text: string): RunManifest | null {
   try {
@@ -77,7 +126,21 @@ export function parseRunManifest(text: string): RunManifest | null {
   }
 }
 
-export function stemFormatOf(m: RunManifest): WavFormat {
+/**
+ * Parses a stored `run.json` of any version, for reading a finished run's stems.
+ * `parseRunManifest` is the one to use before resuming: it also requires the
+ * current version, because a resumed run must not splice two conventions together.
+ */
+export function parseStoredManifest(text: string): StoredRunManifest | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isStoredRunManifest(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function stemFormatOf(m: StoredRunManifest): WavFormat {
   return { sampleRate: m.sampleRate, channels: m.channels, sampleFormat: m.sampleFormat };
 }
 

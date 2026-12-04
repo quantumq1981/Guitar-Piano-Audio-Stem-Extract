@@ -110,8 +110,23 @@ export interface ScopeOption {
 }
 
 const SCOPE_OPTIONS: readonly ScopeOption[] = [
-  { scope: 'quick', title: '4 stems', summary: 'The essentials. Guitar and piano stay in “everything else”.', stems: deviceOutputs('quick'), needsServer: false },
-  { scope: 'full', title: '6 stems', summary: 'Adds guitar and piano on their own tracks.', stems: deviceOutputs('full'), needsServer: false },
+  {
+    scope: 'quick',
+    title: '4 stems',
+    // The model emits six whatever we ask for and `buildProjection` SUMS guitar and piano
+    // into `other`, so the only way back to them is another full run. Say so: fewer stems
+    // buy space and nothing else, and someone short of space is exactly who picks this.
+    summary: 'The essentials. Guitar and piano stay in “everything else”, and getting them on their own later means running the song again.',
+    stems: deviceOutputs('quick'),
+    needsServer: false,
+  },
+  {
+    scope: 'full',
+    title: '6 stems',
+    summary: 'Adds guitar and piano on their own tracks. The model separates them either way, so this costs space, not time.',
+    stems: deviceOutputs('full'),
+    needsServer: false,
+  },
   {
     scope: 'guitar',
     title: 'Guitar focus',
@@ -220,6 +235,44 @@ const PROBLEM_ORDER: readonly RouteReason[] = [
   'model_not_browser_eligible',
 ];
 
+/**
+ * Bytes a disk-path run of `scope` writes on this device: the stems plus the stored song
+ * that makes a stopped run resumable. Null when the run keeps nothing here — a
+ * server-routed job, an in-memory device run, or an unknown duration/model geometry.
+ *
+ * `planFor` and `scopeChoices` both read it, so the number on an option row and the
+ * number under the start button cannot disagree.
+ */
+function diskRunBytes(i: PlanInput, scope: SeparationScope): number | null {
+  const io = i.model.io;
+  if (i.decision?.target !== 'device' || i.decision.storage !== 'disk' || io === null || i.durationSec === null) return null;
+  const frames = Math.ceil(Math.max(0, i.durationSec) * io.sampleRate);
+  return runStorageNeed(frames, deviceOutputs(scope).length, { sampleRate: io.sampleRate, channels: io.channels, sampleFormat: 'pcm24' }).total;
+}
+
+export interface ScopeChoice extends ScopeOption {
+  /**
+   * Device storage this choice would need, so the options can be weighed against each
+   * other before one is picked — which is the whole decision, since the model separates
+   * every stem whatever the scope and only the writing differs. Null when the run would
+   * store nothing on this device.
+   *
+   * It does NOT say the choice can start: the routing gate ran against the scope that is
+   * currently selected, and a bigger scope may not fit where a smaller one does. Picking
+   * it re-routes and `planFor` then reports the blocker.
+   */
+  readonly storageBytes: number | null;
+}
+
+/** The choices this build can deliver, each with what it would cost on this device. */
+export function scopeChoices(i: PlanInput): readonly ScopeChoice[] {
+  const modelDownload = i.modelCached ? null : downloadBytes(i.model);
+  return scopeOptions(i.serverConfigured).map((o) => {
+    const onDisk = diskRunBytes(i, o.scope);
+    return { ...o, storageBytes: onDisk === null ? null : onDisk + (modelDownload ?? 0) };
+  });
+}
+
 export function planFor(i: PlanInput): Plan {
   const option = scopeOption(i.scope);
   const none: Plan = { canStart: false, runsOn: null, etaSec: null, storageBytes: null, downloadBytes: null, cta: `Separate into ${option.title}`, problem: null, canClearCrash: false };
@@ -228,13 +281,8 @@ export function planFor(i: PlanInput): Plan {
   const modelDownload = i.modelCached ? null : downloadBytes(i.model);
 
   if (d.target === 'device') {
-    const io = i.model.io;
-    let storage: number | null = modelDownload;
-    if (d.storage === 'disk' && io !== null && i.durationSec !== null) {
-      const frames = Math.ceil(Math.max(0, i.durationSec) * io.sampleRate);
-      const run = runStorageNeed(frames, deviceOutputs(i.scope).length, { sampleRate: io.sampleRate, channels: io.channels, sampleFormat: 'pcm24' });
-      storage = run.total + (modelDownload ?? 0);
-    }
+    const onDisk = diskRunBytes(i, i.scope);
+    const storage: number | null = onDisk === null ? modelDownload : onDisk + (modelDownload ?? 0);
     return {
       canStart: true,
       runsOn: i.formFactor === 'desktop' ? 'this-device' : 'this-phone',

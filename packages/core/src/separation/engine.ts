@@ -7,6 +7,8 @@
  * tier — the remaining cross-tier difference is EP floating-point behaviour only.
  */
 import type { ModelIO, StemName } from '../models/registry.ts';
+import { inputScalingFor } from '../models/registry.ts';
+import { scaleInPlace, segmentScale } from './input-scale.ts';
 import type { ChunkPlan, ChunkSpan, FinalizedBlock } from '../dsp/chunking.ts';
 import { StreamingOverlapAdd, planChunks } from '../dsp/chunking.ts';
 
@@ -80,6 +82,9 @@ export async function separate(source: FrameSource, runner: SegmentRunner, sink:
   if (!Number.isSafeInteger(startChunk) || startChunk < 0 || startChunk >= plan.chunks.length) {
     throw new RangeError(`startChunk must be in [0, ${plan.chunks.length}), got ${startChunk}`);
   }
+  // Read from the registry, never decided here: only a graph that normalises itself
+  // may be fed a rescaled segment. See `input-scale.ts`.
+  const scaling = inputScalingFor(io);
   const ola = new StreamingOverlapAdd(plan, io.stems.length, io.channels, Math.max(0, startChunk - 1));
   const n = io.segmentFrames;
   const input = new Float32Array(io.channels * n);
@@ -91,7 +96,14 @@ export async function separate(source: FrameSource, runner: SegmentRunner, sink:
     await opts.beforeChunk?.(chunk, plan);
     input.fill(0);
     await source.read(chunk.start, chunk.validFrames, views);
-    return ola.add(chunk, await runner.run(input));
+    // One scalar in, its exact reciprocal out. Every stem gets the same factor, so the
+    // stems still sum to the mixture as closely as the model itself manages, and a
+    // resumed chunk recomputes the same gain from the same bytes.
+    const scale = scaling === 'unit-std' ? segmentScale(input) : null;
+    if (scale) scaleInPlace(input, scale.gain);
+    const stems = await runner.run(input);
+    if (scale) scaleInPlace(stems, scale.inverse);
+    return ola.add(chunk, stems);
   };
 
   if (startChunk > 0) await process(plan.chunks[startChunk - 1]!); // overlap tail only; its frames are on disk

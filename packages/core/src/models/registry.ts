@@ -38,6 +38,20 @@ export type ModelRole = 'primary-separation' | 'guitar-lead-rhythm' | 'piano-ref
 
 export type ExecutionTier = 'server' | 'browser' | 'native';
 
+/**
+ * How the pipeline must scale a segment before the graph sees it.
+ *
+ * - `none`: feed the samples as they are.
+ * - `unit-std`: divide the segment by its own standard deviation, and multiply every
+ *   stem back by it afterwards. Only for a graph that normalises internally, which
+ *   makes the scalar cancel — see `segmentScale`.
+ *
+ * Declared per artifact rather than assumed, because it is only safe for a graph
+ * whose normalisation has been read off the file. The default is `none`, so an
+ * artifact added without checking behaves exactly as this pipeline always has.
+ */
+export type InputScaling = 'unit-std' | 'none';
+
 export interface ModelIO {
   readonly inputName: string;
   readonly outputName: string;
@@ -47,6 +61,18 @@ export interface ModelIO {
   readonly channels: number;
   /** Output stem order along axis 1 of the output tensor. */
   readonly stems: readonly StemName[];
+  /** Omitted means `none`: read it through `inputScalingFor`, never directly. */
+  readonly inputScaling?: InputScaling;
+}
+
+/**
+ * The one place the default lives, so no tier decides for itself.
+ *
+ * Defaults to `none` deliberately: an artifact whose graph has not been read must
+ * not be silently fed a rescaled signal.
+ */
+export function inputScalingFor(io: ModelIO): InputScaling {
+  return io.inputScaling ?? 'none';
 }
 
 /** A file pinned by exact size and SHA-256. */
@@ -123,6 +149,11 @@ const htdemucsIO: ModelIO = {
   sampleRate: MODEL_SAMPLE_RATE,
   channels: MODEL_CHANNELS,
   stems: HTDEMUCS_6S_STEMS,
+  // Every htdemucs export here normalises each segment itself — verified by reading
+  // the pinned graph (sha256 a343b853…1110): (mix − mean)/(std + 1e-5), inverted on
+  // the way out. That is what makes a scalar before the model cancel, and what makes
+  // feeding it at the scale the weights were trained on worth doing.
+  inputScaling: 'unit-std',
 };
 
 /**

@@ -18,7 +18,7 @@ import { parseArgs } from 'node:util';
 import type { CreateJobRequest, CreateJobResponse, JobRecord, OutputFormat, SeparationScope } from '@stemsplit/core';
 import { MODEL_REGISTRY, OUTPUT_FORMATS, PRIMARY_SEPARATION_MODEL, SEPARATION_SCOPES, extensionOf, formatBytes, isJobRecord } from '@stemsplit/core';
 import { bench, formatBench } from './bench.ts';
-import { probe } from './ffmpeg.ts';
+import { encodableFormats, probe } from './ffmpeg.ts';
 import { createApiServer, signedUrl } from './http.ts';
 import { JobStore } from './job-store.ts';
 import { ensureModel } from './models.ts';
@@ -116,6 +116,7 @@ async function cmdServe(argv: string[]): Promise<void> {
   if (!process.env.STEMSPLIT_SIGNING_SECRET) log('STEMSPLIT_SIGNING_SECRET not set; using an ephemeral secret (URLs die on restart).');
   const model = PRIMARY_SEPARATION_MODEL;
   const runner = await createOrtRunner(model, await ensureModel(model, log), { intraOpThreads: Number(values.threads ?? 0) });
+  const encodable = await encodableFormats(log);
   const store = new JobStore(resolve(values.data ?? '.data/jobs'));
   await store.load();
   const worker = new JobWorker({
@@ -126,7 +127,7 @@ async function cmdServe(argv: string[]): Promise<void> {
     signUrl: (id, file, exp) => signedUrl(publicBaseUrl, secret, `/v1/jobs/${id}/stems/${file}`, exp),
     log,
   });
-  const server = createApiServer({ store, worker, primary: model, publicBaseUrl, signingSecret: secret, corsOrigin: process.env.STEMSPLIT_CORS_ORIGIN ?? DEFAULT_CORS_ORIGINS, log });
+  const server = createApiServer({ store, worker, primary: model, publicBaseUrl, signingSecret: secret, encodable, corsOrigin: process.env.STEMSPLIT_CORS_ORIGIN ?? DEFAULT_CORS_ORIGINS, log });
   setInterval(() => void store.sweep().catch((e: unknown) => log(`sweep failed: ${String(e)}`)), 3600_000).unref();
   // Behind a TLS reverse proxy, bind to 127.0.0.1 so the plain-HTTP port is never exposed.
   const host = values.host ?? process.env.STEMSPLIT_HOST ?? '0.0.0.0';

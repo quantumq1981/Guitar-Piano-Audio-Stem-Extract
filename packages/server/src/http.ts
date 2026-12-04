@@ -25,6 +25,8 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { CreateJobResponse, ModelArtifact, ModelManifest } from '@stemsplit/core';
 import { API_VERSION, MODEL_REGISTRY, SERVER_LIMITS, isTerminal, validateCreateJobRequest } from '@stemsplit/core';
+import type { EncodeFormat } from './ffmpeg.ts';
+import { unsupportedFormatMessage } from './ffmpeg.ts';
 import { JobNotFoundError } from './job-store.ts';
 import type { JobStore } from './job-store.ts';
 import type { JobWorker } from './worker.ts';
@@ -42,6 +44,13 @@ export interface HttpOptions {
    * every origin allowed there is nothing left to refuse).
    */
   readonly corsOrigin: string;
+  /**
+   * Formats this host can actually write (`encodableFormats`). A create asking for one
+   * it cannot is refused here rather than failing in the pipeline's last stage, after the
+   * separation has run. Omitted, nothing is checked — an embedder with its own encoder,
+   * and the tests, are not forced to probe a binary.
+   */
+  readonly encodable?: ReadonlySet<EncodeFormat>;
   readonly log?: (msg: string) => void;
 }
 
@@ -181,6 +190,11 @@ export function createApiServer(opts: HttpOptions): Server {
       if (!v.ok) throw new HttpError(422, 'invalid_request', v.errors.join('; '));
       if (v.value.clientModelSha256 !== null && v.value.clientModelSha256 !== primarySha) {
         throw new HttpError(409, 'model_mismatch', `Client model ${v.value.clientModelSha256} ≠ server ${primarySha}; refresh the model cache.`);
+      }
+      if (opts.encodable) {
+        // Before store.create, so a refused job leaves nothing behind to sweep.
+        const unsupported = unsupportedFormatMessage(v.value.options.formats, opts.encodable);
+        if (unsupported !== null) throw new HttpError(422, 'unsupported_format', unsupported);
       }
       const { job, created } = await store.create(v.value, primarySha);
       const expiresAt = new Date(Date.now() + 3600_000);

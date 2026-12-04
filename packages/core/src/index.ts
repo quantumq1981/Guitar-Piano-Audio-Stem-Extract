@@ -23,3 +23,4 @@ export * from './project/reaper.ts';
 export * from './dsp/loudness.ts';
 export * from './dsp/true-peak.ts';
 export * from './dsp/mix-measure.ts';
+export * from './separation/input-scale.ts';

@@ -11,7 +11,8 @@ import {
   WAV_HEADER_BYTES,
   decideResume,
   isStemName,
-  parseRunManifest,
+  parseStoredManifest,
+  isRunManifest,
   resumeExpectationFor,
   storedStem,
 } from '@stemsplit/core';
@@ -60,7 +61,10 @@ export async function scanDeviceRun(): Promise<StoredDeviceRun | null> {
   if (entries.some(([, f]) => f === LOCKED) || manifestEntry === LOCKED) return { state: 'busy', bytes };
   if (entries.length === 0) return null;
   if (!manifestEntry) return { state: 'unusable', reason: 'it stopped before the song was stored', bytes };
-  const manifest = parseRunManifest(await manifestEntry.text().catch(() => ''));
+  const manifestText = await manifestEntry.text().catch(() => '');
+  // Parsed WITHOUT the version check, so a run finished by an older version of the app
+  // can still be opened. Only resuming is pinned to the current version, below.
+  const manifest = parseStoredManifest(manifestText);
   if (!manifest) return { state: 'unusable', reason: 'its run.json is not valid', bytes };
   if (!manifest.stems.every(isStemName)) return { state: 'unusable', reason: 'it lists stems this version does not know', bytes };
   const outputs = manifest.stems as readonly StemName[];
@@ -76,6 +80,15 @@ export async function scanDeviceRun(): Promise<StoredDeviceRun | null> {
     stems.push({ stem, file });
   }
   if (stems.length === outputs.length) return { state: 'complete', sourceName: manifest.source.name, stems, bytes };
+
+  // Not finished, so what remains is a resume — and that is where the version binds:
+  // continuing a run stored under an older convention would splice two of them at the
+  // seam. The stems here are partial, so nothing usable is being withheld.
+  // `isRunManifest` is the structural check plus the current version, so this both
+  // refuses an older run and narrows the type `decideResume` needs.
+  if (!isRunManifest(manifest)) {
+    return { state: 'unusable', reason: 'it was made by an earlier version of the app, before a change to how the song is fed to the model', bytes };
+  }
 
   let expectation;
   try {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelIO, ResumeExpectation, RunManifest, SegmentRunner, StemName, StoredRunFiles, WavFormat } from '../src/index.ts';
 import {
+  runManifestVersion,
   RUN_MANIFEST_VERSION,
   WAV_HEADER_BYTES,
   decideResume,
@@ -10,6 +11,7 @@ import {
   isRunManifest,
   memorySource,
   parseRunManifest,
+  parseStoredManifest,
   planChunks,
   runStorageNeed,
   separate,
@@ -266,7 +268,11 @@ describe('run manifest', () => {
     expect(parseRunManifest('{')).toBeNull();
     expect(parseRunManifest('null')).toBeNull();
     const bad: unknown[] = [
-      { ...m, version: 2 },
+      // A run stored before segments were scaled to unit std. Resuming into it would
+      // splice two conventions at the seam, so it must be refused, not migrated.
+      { ...m, version: 1 },
+      { ...m, version: 3 },
+      { ...m, version: '2' },
       { ...m, graphSha256: 'ABC' },
       { ...m, totalFrames: 0 },
       { ...m, totalFrames: 1.5 },
@@ -279,6 +285,17 @@ describe('run manifest', () => {
       [m],
     ];
     for (const b of bad) expect(isRunManifest(b)).toBe(false);
+  });
+
+  it('reads the version of an older manifest so the app can say which it is', () => {
+    const old = JSON.stringify({ ...manifestFor(9001), version: 1 });
+    expect(runManifestVersion(old)).toBe(1);
+    expect(parseRunManifest(old)).toBeNull();
+    expect(RUN_MANIFEST_VERSION).toBe(2);
+    // Genuinely corrupt input must not masquerade as an old version.
+    expect(runManifestVersion('{')).toBeNull();
+    expect(runManifestVersion('null')).toBeNull();
+    expect(runManifestVersion('{"version":"2"}')).toBeNull();
   });
 });
 
@@ -329,5 +346,28 @@ describe('stored input', () => {
     expect(need.stems).toBe(6 * (44 + 44_100 * 240 * 6));
     expect(need.input).toBe(44_100 * 240 * 8);
     expect(need.total).toBe(need.stems + need.input);
+  });
+});
+
+describe('reading a manifest an older version wrote', () => {
+  const v2 = JSON.parse(JSON.stringify(manifestFor(44_100))) as Record<string, unknown>;
+  const asText = (version: number) => JSON.stringify({ ...v2, version });
+
+  it('parses the shape whatever the version, because every version has carried it', () => {
+    expect(parseStoredManifest(asText(1))?.version).toBe(1);
+    expect(parseStoredManifest(asText(RUN_MANIFEST_VERSION))?.version).toBe(RUN_MANIFEST_VERSION);
+  });
+
+  it('still refuses an older version where resuming is the question', () => {
+    expect(parseRunManifest(asText(1))).toBeNull();
+    expect(isRunManifest({ ...v2, version: 1 })).toBe(false);
+    expect(isRunManifest(v2)).toBe(true);
+  });
+
+  it('rejects a malformed manifest at any version, rather than trusting the number', () => {
+    expect(parseStoredManifest('{ not json')).toBeNull();
+    expect(parseStoredManifest(JSON.stringify({ ...v2, version: 1, totalFrames: -1 }))).toBeNull();
+    expect(parseStoredManifest(JSON.stringify({ ...v2, version: 0 }))).toBeNull();
+    expect(parseStoredManifest(JSON.stringify({ ...v2, version: 'two' }))).toBeNull();
   });
 });

@@ -11,6 +11,7 @@ import {
   buildStemProject,
   isAbsoluteProjectPath,
   deterministicGuid,
+  quoteReaperPath,
   quoteReaperString,
   reaperColor,
   STEM_LANE_COLORS,
@@ -309,5 +310,47 @@ describe('buildStemProject', () => {
     const root = parseChunks(buildStemProject([{ stem: 'theremin', file: 't.wav', frames: 10 }], BASE));
     expect(field(root.children[0]!, 'NAME')).toBe('theremin');
     expect(root.children[0]!.fields.some((f) => f.startsWith('PEAKCOL'))).toBe(false);
+  });
+});
+
+/**
+ * Codex review of PR #35, packages/core/src/project/reaper.ts:165. A FILE line is
+ * resolved by REAPER byte for byte, so anything that rewrites the name gives a project
+ * whose items are all offline — the one failure this feature exists to avoid.
+ */
+describe('file paths are quoted verbatim', () => {
+  const projectFor = (file: string) => buildStemProject([{ stem: 'drums', file, frames: 441_000 }], { sampleRate: 44_100 });
+
+  it('keeps consecutive spaces, which the export really can produce', () => {
+    // `stemFilename` is `${base} - ${stem}.wav`, and a song called "My  Song" saves a
+    // WAV with both spaces. Collapsing them here points the project at a file that
+    // does not exist.
+    const name = 'My  Song - drums (24-bit).wav';
+    expect(projectFor(name)).toContain(`"${name}"`);
+  });
+
+  it('keeps leading and trailing spaces, and tabs', () => {
+    expect(projectFor(' leading.wav')).toContain('" leading.wav"');
+    expect(projectFor('trailing .wav')).toContain('"trailing .wav"');
+    expect(projectFor('tab\there.wav')).toContain('"tab\there.wav"');
+  });
+
+  it('still picks a delimiter the name does not contain', () => {
+    expect(projectFor('say "hi".wav')).toContain(`'say "hi".wav'`);
+    expect(projectFor(`it's "x".wav`)).toContain('`it\'s "x".wav`');
+  });
+
+  it('refuses a name it cannot represent rather than quietly rewriting it', () => {
+    // All three delimiters present: the old fallback swapped backticks for apostrophes,
+    // which is fine for a display name and silently wrong for a path.
+    expect(() => projectFor('a"b\'c`d.wav')).toThrow(/cannot be written/);
+  });
+
+  it('leaves display text alone — collapsing is right for a name nobody resolves', () => {
+    // A track NAME is never resolved, so tidying it is safe and REAPER does the same.
+    expect(quoteReaperString('My  Song')).toBe('"My Song"');
+    expect(quoteReaperString('a"b\'c`d')).toBe('`a"b\'c\'d`');
+    // The path form of the same value keeps every character, or refuses.
+    expect(quoteReaperPath('My  Song')).toBe('"My  Song"');
   });
 });

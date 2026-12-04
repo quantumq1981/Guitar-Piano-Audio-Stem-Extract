@@ -100,7 +100,9 @@ button:focus-visible, .button:focus-within, a:focus-visible, .choice:focus-withi
 .choices { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .choice { display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: var(--radius); background: var(--surface); border: 2px solid var(--line); cursor: pointer; }
 .choice--on { background: #1e1b14; border-color: var(--accent); }
-.choice__head { display: flex; align-items: center; justify-content: space-between; }
+.choice__head { display: flex; align-items: center; gap: 10px; }
+.choice__title { margin-right: auto; }
+.choice__cost { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
 .choice__title { font-weight: 700; font-size: 1.25rem; letter-spacing: -0.01em; }
 .choice__summary { color: var(--muted); font-size: 0.92rem; }
 .radio { width: 22px; height: 22px; border-radius: 11px; border: 2px solid #5a606b; display: flex; align-items: center; justify-content: center; }

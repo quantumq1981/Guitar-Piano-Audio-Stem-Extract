@@ -440,8 +440,13 @@ Bugs found by these runs and fixed:
 
 Cosmetic: WebKit logs "Context is stopped" on a reload after a pause (an audio context torn down by the navigation).
 
+**Done since (2026-12-04, PR #32):** the **from-disk synced mixer**. Neither of the options sketched here was taken: the
+stems are mixed on the audio thread out of one shared ring (`packages/core/src/dsp/mix-ring.ts` +
+`mix-quantum.ts`, `apps/web/src/audio/`), so all six play sample-locked for ~5 MB instead of the ~508 MB [E] of
+decoding them. Measured on Chromium 158, Playwright WebKit 26.6 and iOS Safari in the simulator: one clock, seek
+both ways, 0 dropouts. See CLAUDE.md's mixer status for the invariants and the E2E.
+
 **Not done:**
-- A **mixer** with synchronised playback of all stems from disk. Six decoded stems of a long song do not fit in phone memory; options are a streamed mix-down to one file, or synced media elements. Each stem plays on its own today.
 - Step 0 (iPhone 1/2/4 threads).
 - The physical-iPhone test of the main app.
 - Whether iOS freezes rather than kills a hidden tab.
@@ -472,7 +477,7 @@ Read CLAUDE.md, docs/ARCHITECTURE.md and this file (main branch; all Stage IV wo
 2. Steps 2 and most of 3 are built ("Stage V step 2 — done"): phones run on device in the main app with resume, playback and save from OPFS. Next:
    - the physical-iPhone test of the main app;
    - step 0 thread numbers (they set `deviceThreads` and `DEVICE_SECONDS_PER_WINDOW`);
-   - a synced mixer from disk;
+   - ~~a synced mixer from disk~~ **done 2026-12-04 (PR #32)**;
    - an immutable model URL.
 3. The owner's standing rule (2026-11-25): make improvements by judgment, document them, keep every change easy to retrace.
 

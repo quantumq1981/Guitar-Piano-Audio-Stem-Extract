@@ -12,7 +12,7 @@
   card stays for device tests. `docs/MOBILE-INFERENCE-DEVELOPMENT.md` is the handoff ("Stage V"); read it first.
   `scripts/mobile_graph.py` (PR #12 folding), `scripts/mobile_memory.py` (Stage IV exact memory passes, two-level reductions,
   live-memory simulator; tests `python -m unittest scripts/test_mobile_memory.py`), `scripts/mobile_fixture.py` (licence-free
-  six-stem music fixture), `scripts/mobile-webgpu-check.mjs` (Chromium WASM/WebGPU gate), `.github/workflows/mobile-graph.yml`.
+  six-stem music fixture), `scripts/mobile-webgpu-check.mjs` (Chromium WASM/WebGPU gate), `scripts/measure_input_scale.py` (what a scalar before inference changes, and why), `.github/workflows/mobile-graph.yml`.
 
 ## Commands
 - `npm test` (vitest, all workspaces) · `npm run typecheck` (tsc 7 strict, per package) · `npm run build:web`
@@ -37,6 +37,11 @@
   This is also why `pages.yml`'s test step covers core + web only.
 - Phone-only, free (primary): `.github/workflows/separate.yml` — push audio to `inbox/` (or workflow_dispatch with a path) → matrix job per file
   (`scripts/ci/pick-audio.mjs`, unit-tested) → `cli.ts separate --no-limit` → artifact `stems - <name>` (7 days). Pages workflow ignores `inbox/**`.
+- Server origins: `STEMSPLIT_CORS_ORIGIN` is a comma-separated allow-list of the browser origins that may
+  call the API (default: the published PWA plus `http://localhost:4173` and `:5173`; `'*'` means any and
+  also turns the write guard off — tests and unreachable hosts only). An unsafe method from an origin not
+  on the list is `403 origin_not_allowed`. There is no authentication: signed URLs and 128-bit job ids
+  carry it, and job creation has nothing to guess, which is what the guard is for. See `docs/API.md`.
 - GitHub Pages: `.github/workflows/pages.yml` (Source must be "GitHub Actions"). Build env `VITE_BASE=/<repo>/`, optional repo variable `VITE_API_BASE` (https).
 - All web paths must be base-relative (`import.meta.env.BASE_URL`, SW uses registration scope). Never hard-code `/`.
 - Pages cannot set headers: `public/sw.js` injects COOP/COEP (`require-corp`) and `main.tsx` reloads once for isolation.
@@ -94,7 +99,57 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-04, latest) — pull-request CI gate, and the from-disk synced mixer
+## Status (2026-12-04, latest) — external review, the input-scale measurement, and the origin guard
+- `docs/REVIEW-STEMDECK-2026-12-04.md`: StemDeck 0.21.0 (an AGPL-3.0 desktop stem app, read in full)
+  cross-referenced with this build. **No code is reusable** — it is AGPL and we are MIT — so everything
+  taken is an idea re-derived or a published fact. It is ahead on product (tempo/key, beat grid + click,
+  sections, per-lane EQ, mastered export, DAW project) and behind on the separation engineering (whole
+  mixture in RAM, no streaming, no resume, no parity gate). Its model-licence audit is the most valuable
+  part and bears on our open "Banquet (licence)" question.
+- **The pre-inference normalisation question is answered, and it is not a no-op [M].** The pinned Stage IV
+  graph normalises each segment itself — `(mix − mean)/(std + 1e-5)` with the unbiased std over all
+  687,960 samples, inverted on the way out (read off the shipped file, sha256 `a343b853…1110`). A scalar
+  before the model therefore cancels *except through ε*: dividing the input by g is exactly running with
+  `ε/g`. We feed raw audio at σ ≈ 0.1, so ε acts at **1e-4** of the signal; upstream demucs scales the
+  track to unit std first, where it acts at 1e-5 — where the weights were trained. Measured cost of the
+  difference: **56.1–80.2 dB SNR, −79.5 to −124.5 dB re mix**, worst on near-silent stems; agreement with
+  the ε → 0 limit improves 20 dB per decade of ε/σ, confirming ε is the whole mechanism. That is the same
+  order as the fp16-vs-fp32 error Stage IV was built around (39.3 dB at −103.6 dB re mix), and no test
+  here could have caught it: the parity gate compares our fp16 graph with our fp32 graph, both fed at the
+  same wrong scale. The hypothesis was wrong on two counts — the right transform is std, not peak, and it
+  has nothing to do with the fp16 noise floor. **Do not copy upstream's DC handling**: its
+  `sources + ref.mean()` puts the mixture's DC on all six stems (+4.0e-5 each, −67 dB re mix, sum-mean
+  residual −6.67e-5 → −3.09e-4), an error 15 dB larger than the one being fixed. Reproduce:
+  `python scripts/measure_input_scale.py models/candidate-memory.onnx <song> --sweep`.
+  Recommended but NOT done, because it changes output bits on every tier: scale each chunk to unit std in
+  `separate()` (pure scalar both ways, so the stems-sum identity is exact), then a `compare-models.ts`
+  re-run and a version field in `run.json` so stored runs read `unusable` rather than resuming into a
+  mixed convention.
+- **Origin guard on the server (shipped here).** `corsOrigin` defaulted to `'*'` in `cli.ts` and in both
+  Dockerfiles, and `readJson` never looked at `Content-Type`. Together: any page a user visits could
+  `fetch(server + '/v1/jobs', {method:'POST', mode:'no-cors', body})` — a simple request, so no preflight
+  to refuse, `text/plain` body still parses as JSON — and queue work on their box. The reply is unreadable
+  so nothing leaks, but the queue runs one job at a time, so a loop starves the owner. `deploy/oracle`
+  already set the right origin; the default and the images were the exposure. Now: `corsOrigin` is a
+  comma-separated allow-list (`'*'` still means any, for tests and unreachable hosts), an allowed `Origin`
+  is echoed with `Vary: Origin`, and an unsafe method from an origin not on the list gets
+  `403 origin_not_allowed`. It rests on the browser setting `Origin` and a page being unable to forge it;
+  a client that sends none is allowed, so **a public host still needs an authenticating proxy**, and we
+  still have no inbound rate limit. Our rule cannot be StemDeck's `Sec-Fetch-Site: cross-site` refusal:
+  our own PWA is cross-site by design (Pages → another host), so only an allow-list separates it from an
+  attacker.
+- **Refuted, so do not build it [M]:** the AudioWorklet teardown leak their `tempoStage.js` documents
+  ("one closed context kept per song load, for good"). Our worklet returns `true` for ever and never reads
+  its port, which looks like exactly that bug. Measured in an isolated page, 40 create/close cycles with a
+  4.9 MB SAB each, whole-tree RSS, Chromium 158: stop-and-confirm 73.9 MiB, ours 72.8 MiB, one reused
+  context 73.5 MiB — indistinguishable, ~1.8 MiB per cycle in all three, and context creation never
+  failed. Not measured on WebKit; worth one run only if the mixer is seen growing across songs.
+- Review items worth doing next, cheapest first: a DAW project file (`.rpp`) beside the stems; BS.1770
+  two-gate loudness instead of `analyze.ts`'s plain RMS (a stem is currently averaged over its own silence
+  and bleed); the chunk normalisation above; then tempo/key change (Signalsmith Stretch, MIT) and a beat
+  grid (`beat_this`, MIT code *and* weights). The review has the cost/benefit table.
+
+## Status (2026-12-04) — pull-request CI gate, and the from-disk synced mixer
 - `.github/workflows/checks.yml` closes the gap below: every pull request now runs `typecheck`, the WHOLE `npm test`
   suite and `build:web`. It installs ffmpeg first, because `packages/server/test/api.test.ts` drives the real adapter
   and `ubuntu-latest` ships neither binary. Verified non-vacuous by injecting a type error and a logic regression.
@@ -158,10 +213,10 @@
   the part would silently re-measure a working device and pass. (Found by Codex review of PR #32.)
 - Run it with: `npm run build:web`, `npx vite preview --port 4173` in `apps/web` (preview sets COOP/COEP, so the page
   is cross-origin isolated), then `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/disk-mixer.mjs http://localhost:4173`.
-- 274 tests pass (was 232), typecheck and `build:web` clean.
+- 274 tests pass (was 232), typecheck and `build:web` clean. (289 after the origin-guard tests.)
 - Shipped as PR #32 (the CI workflow and the mixer together: this branch is the only one this session may push,
   so the mixer landed in the pull request already open for `checks.yml`).
-- Still open from the review: the pre-inference peak-normalisation measurement (needs the 143 MB artifact).
+- ~~Still open from the review: the pre-inference peak-normalisation measurement~~ **answered 2026-12-04, see the status above**: the graph normalises internally, the effect is ε/σ alone, and it is measured.
 
 ## Status (2026-12-04) — waveforms and mixdown export
 - `packages/core/src/dsp/envelope.ts`: `peakEnvelope(source, bins)` — one pass over a `FrameSource`, one max|x| per bin
@@ -213,9 +268,10 @@ Three ideas were worth keeping, all re-derived rather than copied. All three are
 Rejected: stamping provenance into the ONNX artifact (their converter does this in Core ML metadata) — it changes the
 graph bytes, so it breaks `MOBILE_STAGE4_CANDIDATE`, the registry sha256 pins and every stored run's `graphSha256`.
 Untested hypothesis raised by their voice-clone pre-conditioning (`referenceTargetPeak`/`referenceMaxGain`): peak-normalise
-the mixture before inference and apply the inverse scalar to every stem. Linear, so the mixture sum is preserved exactly;
-it may lift the fp16 noise floor on near-silent stems, which is what sets our 40 dB parity floor. A no-op if the graph
-already normalises internally — `compare-models.ts` would show that in one run.
+the mixture before inference and apply the inverse scalar to every stem. **Settled 2026-12-04 and partly wrong** — see the
+latest status: the graph does normalise internally, so the scalar cancels except through its 1e-5 epsilon; the right
+transform is std rather than peak, the fp16 floor has nothing to do with it, and the measured cost of feeding raw audio is
+56.1–80.2 dB SNR (−79.5 to −124.5 dB re mix).
 
 ## Status (2026-11-26) — app redesign: one screen per step
 - Owner approved the design canvas (https://claude.ai/artifact/NLjadeumgETCo9wJf1rcDR): home → choose stems → working → paused / stems.

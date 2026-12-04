@@ -26,6 +26,10 @@
   `vite preview --port 4173`, `stemsplit serve`, then `node scripts/e2e/browser-smoke.mjs http://localhost:4173 <clip.wav> <server-vocals.wav> --server`
 
 ## Deploy
+- Every pull request runs `.github/workflows/checks.yml`: `npm run typecheck`, `npm test` (the whole suite, so
+  `packages/server` and `scripts/ci` too, unlike `pages.yml`'s subset) and `npm run build:web` with the production
+  `VITE_BASE`. No path filter but `inbox/**`, and no model artifact is fetched, so it finishes in a couple of
+  minutes. Model parity stays in `mobile-graph.yml`, which is slow by nature.
 - Phone-only, free (primary): `.github/workflows/separate.yml` — push audio to `inbox/` (or workflow_dispatch with a path) → matrix job per file
   (`scripts/ci/pick-audio.mjs`, unit-tested) → `cli.ts separate --no-limit` → artifact `stems - <name>` (7 days). Pages workflow ignores `inbox/**`.
 - GitHub Pages: `.github/workflows/pages.yml` (Source must be "GitHub Actions"). Build env `VITE_BASE=/<repo>/`, optional repo variable `VITE_API_BASE` (https).
@@ -111,12 +115,11 @@
   synthetic stems at very different levels and screenshotted it in Chromium.
 - Not done, by choice: ONNX provenance metadata (breaks every sha256 pin) and the pre-inference normalisation
   measurement (needs the 143 MB artifact fetched and a `compare-models.ts` run).
-- **Open gap, found while merging #29: no CI runs on an ordinary pull request.** `mobile-graph.yml` and
-  `mobile-model.yml` are the only `pull_request` workflows and both are path-filtered to `scripts/mobile_graph.py`,
-  `scripts/mobile_memory.py`, `scripts/fold_webgpu.py` and their own files; `pages.yml` and `separate.yml` are
-  `push`-to-main only. So a change to `packages/core` (the WAV codec included) can reach main with no automated
-  gate at all — `npm test` / `npm run typecheck` / `build:web` are whatever the author ran locally. A ~15-line
-  `pull_request` workflow would close it.
+- Gap found while merging #29, now closed by `.github/workflows/checks.yml`: no workflow ran on an ordinary pull
+  request. `mobile-graph.yml` and `mobile-model.yml` were the only `pull_request` workflows and both are
+  path-filtered to a few `scripts/*.py` files. (An earlier note here said main had "no automated gate at all";
+  that overstated it — `pages.yml` runs `typecheck` plus `npx vitest run packages/core apps/web` on push to main,
+  so a break showed up late and partially, as a failed *deploy*, and never blocked the merge.)
 
 ## Review (2026-12-04) — external repo `AudioSplitter`/`ComfyAudio` (Aryan Rogye), evaluated for reusable ideas
 Native SwiftUI + Core ML app: UVR-MDX-NET (`[1,4,2560,256]` spectrogram tiles, n_fft 5120 / hop 1024, 2 stems —

@@ -1,0 +1,65 @@
+# Gates every pull request on the three commands this repo treats as "healthy":
+# typecheck, the headless test suite, and the PWA build.
+#
+# Why this exists: until 2026-12-04 no workflow ran on an ordinary pull request.
+# The two `pull_request` workflows (mobile-graph, mobile-model) are path-filtered
+# to a few scripts/*.py files, and "Deploy PWA to GitHub Pages" runs only on push
+# to main — so a change to packages/core reached main unchecked and was caught, if
+# at all, by a failed deploy afterwards. A failing deploy is a bad place to learn
+# that the WAV codec broke.
+#
+# Deliberately NOT path-filtered (except inbox/**, which is audio uploads): a path
+# filter is what left the gap in the first place.
+#
+# Deliberately cheap: no model artifact is fetched. The 143 MB graph is gitignored
+# and neither the tests nor the web build need it, so this finishes in a couple of
+# minutes. Model parity lives in mobile-graph.yml, which is slow by nature.
+name: Checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'inbox/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      # tsc 7 strict, per package (core, server, web).
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The whole suite, which is broader than the subset pages.yml runs: this
+      # also covers packages/server and the scripts/ci helpers.
+      - name: Headless tests
+        run: npm test
+
+      # VITE_BASE matches production so the build exercises the base-relative
+      # invariant; a hard-coded "/" must be able to fail here. VITE_API_BASE is
+      # left unset on purpose: that is a valid production config (API_BASE === null,
+      # server-routed jobs disabled) and is the path a Pages deploy without the
+      # repo variable takes.
+      - name: Build PWA
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: npm run build:web

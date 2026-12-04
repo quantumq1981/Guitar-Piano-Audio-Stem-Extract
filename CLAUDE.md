@@ -99,7 +99,65 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-04, latest) — external review, the input-scale measurement, and the origin guard
+## Status (2026-12-04, latest) — the review's seven quick wins, worked in order
+
+All seven "worth doing" items of `docs/REVIEW-STEMDECK-2026-12-04.md` are closed. Five were built,
+two were refused on measurements that are written up in that doc's last section.
+
+**Built.**
+- **REAPER project beside the stems** (`packages/core/src/project/reaper.ts`, `apps/web/src/audio/project-file.ts`).
+  Pure string builder; the caller passes the file name it actually saved, verbatim, because two code
+  paths naming one file is how a reference drifts. `SAMPLERATE` is the stems' own rate (the
+  `stemToWavBlob` trap). A `FILE` path goes through **`quoteReaperPath`, never `quoteReaperString`**:
+  REAPER resolves it byte for byte, so collapsing whitespace points every item at a file that does not
+  exist, and `stemFilename` really can produce `My  Song - drums (24-bit).wav`. A name holding `"`,
+  `'` and a backtick cannot be represented and throws rather than being rewritten. (Codex, PR #35.)
+- **BS.1770 two-gate loudness** (`dsp/loudness.ts`) replaces plain RMS in `analyze.ts`: a stem is now
+  measured where it is playing, not averaged over its own silence. Checked against ffmpeg `ebur128`.
+- **Loudness-targeted export** (`dsp/true-peak.ts`, `dsp/mix-measure.ts`, `ui/flow.ts`'s
+  `EXPORT_LEVEL_OPTIONS`): measure → plan → one master gain, with a 4× oversampled true-peak ceiling.
+  No compressor or limiter, by choice — stated in the PR. `as-is` stays byte-identical (no target ⇒
+  one pass, samples untouched). The prototype must be **odd-length** (centre tap on a sample, so arm 0
+  is the identity); an even one reads the analytic worst case 0.17 dB low. The interpolator is gated
+  through its own warm-up or an all-zero history rings (+0.97 dB phantom on a DC step). Residual error
+  near Nyquist is the 4× *grid*, not the filter: arm ½ genuinely reads 0 at fs/2, which is correct
+  reconstruction, so more taps do not help — only more oversampling would.
+- **Per-chunk unit-std input scaling** (`separation/input-scale.ts`, `inputScalingFor` in the registry,
+  applied in `engine.ts`). Closes Finding 1: raw audio put ε at 1e-4 of the signal where the weights
+  were trained at 1e-5. Per-chunk beats whole-track by 18.6 dB on the quietest chunk and stays
+  scale-invariant at ×1e-3 where whole-track collapses to −15.3 dB. The overlap-add cross-fade was
+  measured, not assumed: consecutive chunks agree in their shared region identically. `run.json` is
+  **version 2**; a stored v1 run reads `unusable` rather than resuming into a mixed convention.
+- **FFmpeg capability probe** (`encodableFormats` in `ffmpeg.ts`, wired into `POST /v1/jobs` as
+  `422 unsupported_format`). Encoding is the last stage, so a host without `libmp3lame` used to fail a
+  job after the whole separation ran. It **dry-runs** each format (real filter, codec args, muxer,
+  50 ms file) rather than parsing `-encoders`, which would only prove a library was linked. 91 ms for
+  all four in parallel, once per process, warmed at startup. A **control run with no filter**
+  distinguishes an FFmpeg built without soxr (fails all four, since soxr is in every format's filter)
+  from a missing binary or unwritable tmpdir — without it the two are identical. If the control fails,
+  every format is allowed: a broken probe must not refuse jobs the server could have run.
+
+**Refused, with the numbers (do not re-open without new evidence).**
+- **Six stems even in Quick.** Quick's only benefit is disk — `buildProjection` sums guitar and piano
+  into `other`, the graph emits six regardless, and `planFor` has no scope term in `etaSec` — so
+  writing six anyway negates the one thing the option buys. 4 min: 339 MB at four stems, 466 MB at
+  six; 8 min: six + model = 1061 MB against Safari's 1074 MB quota. Shipped instead: each option
+  carries **its own storage figure** (`scopeChoices`, sharing `diskRunBytes` with `planFor` so the row
+  and the start button cannot disagree), and the copy now says Quick is irreversible without another
+  full run and that six stems cost space, not time.
+- **Idle model unload.** `packages/server/scripts/measure-residency.ts` [M]: idle loaded 530–750 MiB,
+  idle released 330–650 MiB, 100–290 MiB back per release, peak 1.3 GiB, reload 3.0–3.7 s. The premise
+  (1.5–2.4 GiB idle) read a *peak* as a residency. The A1 has 24 GB, Oracle reclaims instances whose
+  memory stays under 20% for 7 days (so this works against that tier), and the lease would have to
+  span the whole pipeline, not `run()`, because decode and encode await ffmpeg for minutes. Allocator
+  tuning (`MALLOC_TRIM_THRESHOLD_`/`MALLOC_MMAP_THRESHOLD_`; glibc stops auto-tuning both when either
+  is set) takes peak to 782 MiB and released-idle to 127 MiB but doubles window time to 4.6–5.2 s —
+  refused. Worth revisiting only on a genuinely small box, as one `Environment=` line.
+
+448 tests pass (was 289 at the branch's start), typecheck and `build:web` clean. Items 1–3 shipped as
+PR #35 (merged); 4–7 and the REAPER path fix follow in the next PR.
+
+## Status (2026-12-04) — external review, the input-scale measurement, and the origin guard
 - `docs/REVIEW-STEMDECK-2026-12-04.md`: StemDeck 0.21.0 (an AGPL-3.0 desktop stem app, read in full)
   cross-referenced with this build. **No code is reusable** — it is AGPL and we are MIT — so everything
   taken is an idea re-derived or a published fact. It is ahead on product (tempo/key, beat grid + click,

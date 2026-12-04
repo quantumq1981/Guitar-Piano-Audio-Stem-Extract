@@ -128,12 +128,27 @@
   - The consumer must not read a freshly reset ring before the producer is ahead (`primedForPlayback`, 50 ms): those
     frames are counted as underruns and the UI then warns about a dropout that never happened. Waiting for
     `min(preroll, epoch frames)` is what keeps a seek into the last 0.4 s from hanging.
-- `scripts/e2e/disk-mixer.mjs` (Chromium; `--webkit` wired but not run here, this container has only Chromium):
+- `scripts/e2e/disk-mixer.mjs` (Chromium AND WebKit; **Part C** drives the diagnostics card the way a person would):
   **Part A** loads the BUILT worklet asset into an `OfflineAudioContext` over a ring laid out by maths written
   independently in the test, and compares every sample with a mix computed in Node — 145.6 / 145.9 dB, so if core's
   layout and the test's ever disagree the test fails rather than agreeing with itself. **Part B** drives the real
   `DiskStemPlayer` against synthetic stems written into OPFS: one clock, seek both ways, pause, 0 underruns.
   Both regressions above were found by it and each assertion was re-checked by re-injecting its bug.
+- WebKit needs `launchPersistentContext`: an ephemeral context refuses `getDirectory()` exactly as Safari Private
+  Browsing does. Same convention as `device-disk-run.mjs` and `stage4-resume.mjs`. Installing it in a fresh container
+  is `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers npx playwright install webkit` plus `install-deps webkit` (Chromium is
+  preinstalled; installing webkit alongside does not disturb it).
+- **Device self-check** (`audio/mixer-selfcheck.ts` + `components/MixerCheck.tsx`, on `#diagnostics`): writes three
+  4 s synthetic stems to a directory of its own in OPFS, plays them through the real `DiskStemPlayer`, reports the
+  four requirements, the context rate, the clock and the ring's underrun counter, then deletes everything. It exists
+  because the device the mixer was built for — a phone — is the one Playwright cannot reach, and until now the only
+  way to try the mixer there was to download the 130 MB model and separate a song first.
+- Measured 2026-12-04, all three engines, same build [M]: Chromium 158, Playwright WebKit 26.6 (Safari engine), and
+  **iOS Safari in the iOS Simulator** (Limrun cloud simulator, app served over HTTPS from a throwaway static host
+  with COOP/COEP, since Pages only serves main). Every one: 3 stems on one clock, seek to the last 0.3 s reached the
+  end, **0 dropouts**, context 44 100 Hz. iOS did NOT block audio starting from the tap despite the awaits between
+  the tap and `ctx.resume()`, which was the open iOS risk. Not yet measured on physical iPhone hardware: the
+  simulator is real iOS WebKit but Mac CPU, memory and audio stack.
 - Run it with: `npm run build:web`, `npx vite preview --port 4173` in `apps/web` (preview sets COOP/COEP, so the page
   is cross-origin isolated), then `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/disk-mixer.mjs http://localhost:4173`.
 - 274 tests pass (was 232), typecheck and `build:web` clean.

@@ -9,7 +9,7 @@
  * A candidate with external data (`<name>.onnx.data`) must sit next to its graph; ORT loads it by name.
  */
 import * as ort from 'onnxruntime-node';
-import { PARITY_MAX_ERROR_DB_RE_MIX, PARITY_MIN_SNR_DB, PRIMARY_SEPARATION_MODEL, stemEnergies, stemParity, type ParityVerdict } from '@stemsplit/core';
+import { LoudnessMeter, PARITY_MAX_ERROR_DB_RE_MIX, PARITY_MIN_SNR_DB, PRIMARY_SEPARATION_MODEL, stemEnergies, stemParity, type ParityVerdict } from '@stemsplit/core';
 import { decodeToModelPcm } from '../src/ffmpeg.ts';
 
 const args = process.argv.slice(2);
@@ -30,9 +30,27 @@ const [l, r] = await decodeToModelPcm(audio);
 interface StemReport {
   worst: ParityVerdict | null;
   levelDb: number;
+  /**
+   * Gated loudness of the reference stem over the worst window, or null when the
+   * gates left nothing.
+   *
+   * "dB re mix" says how quiet a stem is relative to the whole mixture, which on a
+   * sparse stem is mostly a statement about the arrangement: a piano that plays four
+   * bars of a 7.8 s window reads −63 dB re mix whether it is loud or quiet in those
+   * bars. The gated figure says how loud it is WHERE IT PLAYS, which is what decides
+   * whether a sub-40 dB SNR is audible or is error buried under a near-silent stem.
+   */
+  lufs: number | null;
   failures: string[];
 }
-const reports = new Map<string, StemReport>(io.stems.map((stem) => [stem, { worst: null, levelDb: Number.NaN, failures: [] }]));
+const reports = new Map<string, StemReport>(io.stems.map((stem) => [stem, { worst: null, levelDb: Number.NaN, lufs: null, failures: [] }]));
+
+/** Gated loudness of one stem's planar window, which arrives as [L..., R...]. */
+const stemLoudness = (planar: Float32Array, frames: number): number | null => {
+  const meter = new LoudnessMeter(io.sampleRate, 2);
+  meter.push([planar.subarray(0, frames), planar.subarray(frames, 2 * frames)], frames);
+  return meter.result().integratedLufs;
+};
 const rank = (v: ParityVerdict) => (Number.isNaN(v.snrDb) ? -Infinity : v.snrDb); // invalid output ranks lowest
 for (let s = 0; s < Number(segs); s++) {
   const start = Math.floor(((s + 1) / (Number(segs) + 1)) * (l.length - n));
@@ -50,15 +68,17 @@ for (let s = 0; s < Number(segs); s++) {
     if (report.worst === null || rank(v) < rank(report.worst)) {
       report.worst = v;
       report.levelDb = 10 * Math.log10(e.reference / e.mix);
+      report.lufs = stemLoudness(a.subarray(i * 2 * n, (i + 1) * 2 * n), n);
     }
   });
 }
 let failed = false;
-for (const [stem, { worst, levelDb, failures }] of reports) {
+for (const [stem, { worst, levelDb, lufs, failures }] of reports) {
   const v = worst!;
   const verdict = failures.length > 0 ? 'FAIL' : `pass${v.pass && v.by !== 'snr' ? ` (${v.by})` : ''}`;
+  const gated = lufs === null ? 'gated level: nothing above the gate' : `gated ${lufs.toFixed(1)} LUFS where it plays`;
   console.log(`${stem.padEnd(8)} ${verdict.padEnd(18)} worst-segment SNR ${v.snrDb.toFixed(1)} dB (reference stem ${levelDb.toFixed(1)} dB re mix, ` +
-    `error ${v.errorDbReMix.toFixed(1)} dB re mix)`);
+    `error ${v.errorDbReMix.toFixed(1)} dB re mix, ${gated})`);
   for (const f of failures) console.log(`         ${f}`);
   failed ||= failures.length > 0;
 }

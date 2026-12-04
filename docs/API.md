@@ -85,6 +85,28 @@ The CLI uses the same engine and model as the server.
 npm run models:fetch                                   # download + sha256-verify the canonical model (graph + external data)
 node packages/server/src/cli.ts separate song.mp3 --scope guitar --format wav24,mp3 -o out/song
 node packages/server/src/cli.ts serve --port 8787 --data .data/jobs   # env: STEMSPLIT_SIGNING_SECRET, STEMSPLIT_PUBLIC_URL, STEMSPLIT_CORS_ORIGIN
+
+## Origins, and what stands in for authentication
+
+There is no login. A signed URL and a 128-bit random job id are what keep one caller out of
+another's job, and they work because neither can be guessed. Creating a job has nothing to
+guess, so writes carry one extra check.
+
+`STEMSPLIT_CORS_ORIGIN` is a comma-separated list of the browser origins allowed to call the
+API (default: the published PWA plus `http://localhost:4173` and `:5173`; `*` means any, for a
+host that is not reachable from the internet, and it also turns the check off). The server
+echoes an allowed `Origin` back, sends `Vary: Origin`, and answers `403 origin_not_allowed` to
+a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` is not on the list.
+
+That is aimed at one specific thing. `fetch(server + '/v1/jobs', {method: 'POST', mode:
+'no-cors', body})` from any page is a *simple* request: no preflight is sent, so there is none
+to refuse, and its `text/plain` body still parses as JSON. The attacker cannot read the reply,
+so no job of yours leaks — but each call has cost you a queue slot, a CPU-minute and a job on
+disk. The browser always sends `Origin` on a cross-origin unsafe method and a page cannot
+forge it, which is what makes the check sound.
+
+A request with no `Origin` at all is not from a browser and is allowed: nothing better is
+knowable at this layer. On a public host, put an authenticating proxy in front as well.
 node packages/server/src/cli.ts submit song.mp3 --server http://localhost:8787 --scope full
 node packages/server/src/cli.ts bench song.mp3 --seconds 31.2 --threads 4
 node packages/server/src/cli.ts models list

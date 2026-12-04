@@ -22,6 +22,12 @@ COPY packages/server/src packages/server/src
 ENV STEMSPLIT_MODELS_DIR=/app/models
 RUN node packages/server/src/cli.ts models fetch
 
+# Which browser origins may write to this server. Unset, the CLI allows the published PWA and
+# localhost only; anything else has to be named here. Not '*' on a reachable host: this API has
+# no authentication, so with every origin allowed any page a visitor's browser opens can queue
+# jobs on it (packages/server/src/http.ts).
+ENV STEMSPLIT_CORS_ORIGIN=https://quantumq1981.github.io
+
 ENV NODE_ENV=production PORT=8787
 EXPOSE 8787
 USER node

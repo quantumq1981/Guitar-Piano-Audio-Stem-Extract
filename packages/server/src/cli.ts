@@ -28,6 +28,17 @@ import { JobWorker } from './worker.ts';
 
 const log = (msg: string) => process.stderr.write(`${msg}\n`);
 
+/**
+ * Origins allowed to call the API from a browser when STEMSPLIT_CORS_ORIGIN says nothing: the
+ * published PWA and the two local ports it is served from while developing.
+ *
+ * Not '*'. There is no authentication here, so with every origin allowed any page a user
+ * visits can queue jobs on their server (see http.ts's `crossSiteWrite`). Set
+ * STEMSPLIT_CORS_ORIGIN to a comma-separated list for another deployment, or to '*' to accept
+ * any origin on a host that is not reachable from the internet.
+ */
+const DEFAULT_CORS_ORIGINS = 'https://quantumq1981.github.io,http://localhost:4173,http://localhost:5173';
+
 function parseScope(v: string | undefined): SeparationScope {
   const s = v ?? 'full';
   if (!(SEPARATION_SCOPES as readonly string[]).includes(s)) throw new Error(`--scope must be one of ${SEPARATION_SCOPES.join(', ')}`);
@@ -115,7 +126,7 @@ async function cmdServe(argv: string[]): Promise<void> {
     signUrl: (id, file, exp) => signedUrl(publicBaseUrl, secret, `/v1/jobs/${id}/stems/${file}`, exp),
     log,
   });
-  const server = createApiServer({ store, worker, primary: model, publicBaseUrl, signingSecret: secret, corsOrigin: process.env.STEMSPLIT_CORS_ORIGIN ?? '*', log });
+  const server = createApiServer({ store, worker, primary: model, publicBaseUrl, signingSecret: secret, corsOrigin: process.env.STEMSPLIT_CORS_ORIGIN ?? DEFAULT_CORS_ORIGINS, log });
   setInterval(() => void store.sweep().catch((e: unknown) => log(`sweep failed: ${String(e)}`)), 3600_000).unref();
   // Behind a TLS reverse proxy, bind to 127.0.0.1 so the plain-HTTP port is never exposed.
   const host = values.host ?? process.env.STEMSPLIT_HOST ?? '0.0.0.0';

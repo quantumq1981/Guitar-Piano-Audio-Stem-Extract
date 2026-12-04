@@ -16,7 +16,15 @@ import { planChunks } from '../dsp/chunking.ts';
 import { WAV_HEADER_BYTES, bytesPerSample, type WavFormat, type WavSampleFormat } from '../codec/wav.ts';
 import type { FrameSource } from './engine.ts';
 
-export const RUN_MANIFEST_VERSION = 1;
+/**
+ * 2 since 2026-12-04: segments are scaled to unit standard deviation before
+ * inference (`input-scale.ts`). A run stored under version 1 holds stems produced
+ * the old way, so resuming into it would splice two conventions together at the
+ * seam. Bumping the version makes `isRunManifest` reject those manifests, which the
+ * disk store already reports as unusable — the run is offered for deletion rather
+ * than for resuming.
+ */
+export const RUN_MANIFEST_VERSION = 2;
 export const RUN_MANIFEST_FILE = 'run.json';
 export const RUN_INPUT_FILE = 'input.f32';
 /** Input samples are float32, little-endian, interleaved by frame: lossless, and one read per window. */
@@ -65,6 +73,22 @@ export function isRunManifest(v: unknown): v is RunManifest {
     isObject(source) && typeof source['name'] === 'string' && typeof source['bytes'] === 'number' &&
     Number.isSafeInteger(source['bytes']) && source['bytes'] >= 0 &&
     isPositiveInt(v['threads']) && typeof v['createdAt'] === 'string';
+}
+
+/**
+ * The `version` of a stored manifest, without validating anything else.
+ *
+ * Only so a caller can tell "written by an older version of this app" apart from
+ * "corrupt", and say so. Never use it to decide a run is resumable.
+ */
+export function runManifestVersion(text: string): number | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    const v = isObject(value) ? value['version'] : undefined;
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Parses `run.json` text; null when it is not valid JSON or not a RunManifest. */

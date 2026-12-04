@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelIO, ResumeExpectation, RunManifest, SegmentRunner, StemName, StoredRunFiles, WavFormat } from '../src/index.ts';
 import {
+  runManifestVersion,
   RUN_MANIFEST_VERSION,
   WAV_HEADER_BYTES,
   decideResume,
@@ -266,7 +267,11 @@ describe('run manifest', () => {
     expect(parseRunManifest('{')).toBeNull();
     expect(parseRunManifest('null')).toBeNull();
     const bad: unknown[] = [
-      { ...m, version: 2 },
+      // A run stored before segments were scaled to unit std. Resuming into it would
+      // splice two conventions at the seam, so it must be refused, not migrated.
+      { ...m, version: 1 },
+      { ...m, version: 3 },
+      { ...m, version: '2' },
       { ...m, graphSha256: 'ABC' },
       { ...m, totalFrames: 0 },
       { ...m, totalFrames: 1.5 },
@@ -279,6 +284,17 @@ describe('run manifest', () => {
       [m],
     ];
     for (const b of bad) expect(isRunManifest(b)).toBe(false);
+  });
+
+  it('reads the version of an older manifest so the app can say which it is', () => {
+    const old = JSON.stringify({ ...manifestFor(9001), version: 1 });
+    expect(runManifestVersion(old)).toBe(1);
+    expect(parseRunManifest(old)).toBeNull();
+    expect(RUN_MANIFEST_VERSION).toBe(2);
+    // Genuinely corrupt input must not masquerade as an old version.
+    expect(runManifestVersion('{')).toBeNull();
+    expect(runManifestVersion('null')).toBeNull();
+    expect(runManifestVersion('{"version":"2"}')).toBeNull();
   });
 });
 

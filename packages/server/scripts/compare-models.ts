@@ -3,16 +3,28 @@
  * replace the old one on every tier at once). The verdict is core `stemParity`: SNR >= 40 dB, or the error at least
  * 90 dB below the mix (quiet stems). Exits non-zero when any stem fails in any window, or the output is not finite.
  * Usage: node compare-models.ts <reference.onnx> <candidate.onnx> <audio> [segments=3] [--candidate-graph-opt disabled]
+ *        [--input-scale unit-std|none]
+ *
+ * `--input-scale` must match what `separate()` feeds, or the gate measures a regime
+ * the pipeline never runs in. It defaults to `unit-std`, which is what the shipped
+ * artifact declares; pass `none` to reproduce the pre-2026-12-04 numbers. Both graphs
+ * are fed the same scaled window and both outputs are scaled back before comparison,
+ * so this changes the numerical regime, never the comparison itself.
  *
  * `--candidate-graph-opt disabled` opens the candidate as the browser runs it. Required for the Stage IV mobile
  * graph: optimisation constant-folds its opaque Reshape targets, which makes shapes static again (CLAUDE.md).
  * A candidate with external data (`<name>.onnx.data`) must sit next to its graph; ORT loads it by name.
  */
 import * as ort from 'onnxruntime-node';
-import { LoudnessMeter, PARITY_MAX_ERROR_DB_RE_MIX, PARITY_MIN_SNR_DB, PRIMARY_SEPARATION_MODEL, stemEnergies, stemParity, type ParityVerdict } from '@stemsplit/core';
+import { LoudnessMeter, PARITY_MAX_ERROR_DB_RE_MIX, PARITY_MIN_SNR_DB, PRIMARY_SEPARATION_MODEL, scaleInPlace, segmentScale, stemEnergies, stemParity, type ParityVerdict } from '@stemsplit/core';
 import { decodeToModelPcm } from '../src/ffmpeg.ts';
 
 const args = process.argv.slice(2);
+const scaleFlag = args.indexOf('--input-scale');
+const inputScale = scaleFlag >= 0 ? args.splice(scaleFlag, 2)[1] : 'unit-std';
+if (inputScale !== 'unit-std' && inputScale !== 'none') {
+  throw new Error(`--input-scale must be "unit-std" or "none", got ${inputScale}`);
+}
 const flag = args.indexOf('--candidate-graph-opt');
 const candidateGraphOpt = flag >= 0 ? args.splice(flag, 2)[1] : undefined;
 if (candidateGraphOpt !== undefined && candidateGraphOpt !== 'disabled' && candidateGraphOpt !== 'all') {
@@ -57,9 +69,18 @@ for (let s = 0; s < Number(segs); s++) {
   const x = new Float32Array(2 * n);
   x.set(l.subarray(start, start + n), 0);
   x.set(r.subarray(start, start + n), n);
-  const feed = { mix: new ort.Tensor('float32', x, [1, 2, n]) };
+  // Feed a scaled COPY and keep x itself raw: the "re mix" figures must be against
+  // the real mixture, and un-scaling x would round it.
+  const fed = Float32Array.from(x);
+  const scale = inputScale === 'unit-std' ? segmentScale(fed) : null;
+  if (scale) scaleInPlace(fed, scale.gain);
+  const feed = { mix: new ort.Tensor('float32', fed, [1, 2, n]) };
   const a = (await ref.run(feed)).stems!.data as Float32Array;
   const b = (await cand.run(feed)).stems!.data as Float32Array;
+  if (scale) {
+    scaleInPlace(a, scale.inverse);
+    scaleInPlace(b, scale.inverse);
+  }
   io.stems.forEach((stem, i) => {
     const e = stemEnergies(a.subarray(i * 2 * n, (i + 1) * 2 * n), b.subarray(i * 2 * n, (i + 1) * 2 * n), x);
     const v = stemParity(e);

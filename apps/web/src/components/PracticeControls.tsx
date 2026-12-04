@@ -24,6 +24,7 @@ export function PracticeControls({ value, status, onChange }: {
 }) {
   const set = (patch: Partial<StretchSettings>) => onChange(normaliseStretch({ ...value, ...patch }));
   const changed = value.rate !== 1 || value.semitones !== 0;
+  const note = status === 'loading' ? 'Getting tempo control ready…' : value.semitones !== 0 ? 'Drums keep their own pitch.' : '';
 
   if (status === 'failed') {
     return <p className="practice__note">Tempo and key change could not start on this device. Playback is unaffected.</p>;
@@ -57,16 +58,16 @@ export function PracticeControls({ value, status, onChange }: {
           </button>
         </div>
       </div>
-      <div className="practice__foot">
-        <span className="practice__note">
-          {status === 'loading' ? 'Getting tempo control ready…' : value.semitones !== 0 ? 'Drums keep their own pitch.' : ' '}
-        </span>
-        {changed && (
-          <button type="button" className="practice__reset" onClick={() => onChange(UNITY_STRETCH)}>
-            Reset
-          </button>
-        )}
-      </div>
+      {(note || changed) && (
+        <div className="practice__foot">
+          <span className="practice__note">{note}</span>
+          {changed && (
+            <button type="button" className="practice__reset" onClick={() => onChange(UNITY_STRETCH)}>
+              Reset
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

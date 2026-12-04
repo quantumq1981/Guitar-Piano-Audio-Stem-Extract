@@ -20,6 +20,7 @@
 - Real separation: `node packages/server/src/cli.ts separate <file> --scope guitar --format wav24`
 - Resume E2E: copy the Stage IV pair into `apps/web/dist/models/`, `vite preview --port 4173`, then
   `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/stage4-resume.mjs http://localhost:4173 <clip.wav> --threads 4`
+- Re-vendor / verify the tempo stretcher: `node scripts/vendor-signalsmith.mjs [--check]` (sha-pinned npm release)
 - Server-side bench of any ONNX file: `node packages/server/scripts/bench-artifact.ts <model.onnx> <audio> [secs] [threads] [all|disabled]`
 - Browser E2E: build web with `VITE_MODEL_MIRROR=/__models VITE_API_BASE=http://localhost:8787`, hard-link the graph to
   `apps/web/dist/__models/<graph sha256>.onnx` and the data to `apps/web/dist/__models/<data sha256>.onnx.data`,
@@ -99,7 +100,42 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-04, latest) — the review's seven quick wins, worked in order
+## Status (2026-12-04, latest) — tempo and key change (review item #8)
+
+The from-disk mixer plays at 50–150 % speed and −12…+12 semitones (`PracticeControls` under the transport in
+`StoredStems`). Speed and key are independent; drums are never transposed.
+
+- **Stretcher**: Signalsmith Stretch 1.3.2 (MIT), vendored from npm by `scripts/vendor-signalsmith.mjs` (tarball and
+  module sha256-pinned; `--check` verifies the committed `apps/web/src/audio/vendor/signalsmith-stretch.js`). Only the
+  emscripten factory is kept: the package's own AudioWorkletNode reads from its own buffers, which would break the
+  ring's single-cursor sample-lock, so the stretcher runs INSIDE `mixer.worklet.ts` through the raw C API
+  (`stretch-engine.ts`). The C API holds ONE global stretcher per module instance: one instance per bus.
+- **Two buses, not six**: stems are faded and summed into a tonal bus and an unpitched bus (drums; the click later),
+  each stretched once (`stretched-mix.ts`, allocation-free, tested headlessly against the real WASM). Consequence: while
+  stretching, a fader answers ~0.1 s late. Per-lane keys (StemDeck's "one input per semitone") were not built.
+- **Latency model [M]**: input frame heard = frames fed − (inputLatency + outputLatency × rate). Both are 2646 frames at
+  44.1 kHz; measured lag within ±15 frames at 0.5–1.5× and −5…+3 st, transposition does not change it (so the two buses
+  stay aligned). This lives in ONE place, core `dsp/stretch.ts`; the worklet publishes the heard frame per epoch in a
+  separate `StretchParams` shared block (MixRing's layout is untouched — Part A of the E2E pins it independently) and
+  the player's `position` reads only that (`playheadFrame`). CPU: 0.3–0.7 % of one core per stereo instance in Node [M].
+- **Invariants**:
+  - Unity (100 %, original key) takes the old worklet path sample for sample (Part A still 145.6/145.9 dB).
+  - Stretch on/off is **latched per epoch**; `setStretch` switches by seeking to the current position. Switching
+    mid-epoch would jump the playhead by the latency. Rate/key changes while already stretching are live.
+  - After a reset the worklet **preruns** `floor(latency / (rate·quantum))` quanta with the output discarded (~0.2 ms),
+    so the first audible quantum plays the seek target instead of 0.1 s of the stretcher filling. The preroll gate
+    therefore waits for latency + one quantum of ring audio when engaged.
+  - Past the epoch's end the stretchers are fed silence so the tail drains; that is not ring underrun.
+  - The player counts seeks to know the epoch its position belongs to: a report from the epoch BEFORE a seek must never
+    be added to the new base frame (the feeder bumps the ring epoch asynchronously).
+  - If the WASM does not instantiate, `stretchStatus` is `failed`, `setStretch` stays at unity and the card says so.
+- **Verified**: core + headless WASM tests (each assertion re-checked by injecting its bug: drums transposed, no prerun,
+  reading past the epoch); `scripts/e2e/disk-mixer.mjs` Part E (built worklet, offline: +3 st → 524.5 Hz for 523.3,
+  drums stay 220 Hz, click at 0.670 s for 0.667, playhead 1.499 s after 2 s at 0.75×, 0 underrun) and new Part B checks
+  (realtime clock 0.499–0.501 s/s at 0.5×, unity switch without a jump, stretched tail ends) — **Chromium and WebKit**.
+  Not yet on a physical phone. In-memory `StemMixer` (server stems, desktop device runs) has no tempo control yet.
+
+## Status (2026-12-04) — the review's seven quick wins, worked in order
 
 All seven "worth doing" items of `docs/REVIEW-STEMDECK-2026-12-04.md` are closed. Five were built,
 two were refused on measurements that are written up in that doc's last section.

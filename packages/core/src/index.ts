@@ -19,3 +19,4 @@ export * from './jobs/state-machine.ts';
 export * from './separation/engine.ts';
 export * from './separation/resume.ts';
 export * from './ui/flow.ts';
+export * from './project/reaper.ts';

@@ -6,6 +6,7 @@ import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
 import { downloadBlob, shareFiles, stemFilename, stemToWavBlob } from '../audio/export.ts';
 import { buildMixdown, mixdownFilename } from '../audio/mixdown-file.ts';
+import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import { Icon, Notice, STEM_COLORS, Waveform } from './ui.tsx';
 
 /** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
@@ -72,6 +73,38 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
     const name = stemFilename(baseName, stem, 24);
     if (share && (await shareFiles([new File([blob], name, { type: 'audio/wav' })]))) return;
     downloadBlob(blob, name);
+  };
+
+  /**
+   * Writes a REAPER project next to the stems the per-row save buttons produce.
+   *
+   * It references `stemFilename(...)` — the same call those buttons use — so the
+   * names cannot drift apart, and carries each fader, mute and solo so the project
+   * opens sounding like what is on screen. The rate is each buffer's own, never the
+   * context's (see `StemPlayer.channelData`).
+   */
+  const exportProject = () => {
+    const project = buildProjectFile(
+      stems.flatMap((stem) => {
+        const data = player.channelData(stem);
+        if (!data) return [];
+        const state = channels[stem];
+        return [{
+          stem,
+          filename: stemFilename(baseName, stem, 24),
+          frames: data.left.length,
+          sampleRate: data.sampleRate,
+          ...(state === undefined ? {} : { state }),
+        }];
+      }),
+      baseName,
+    );
+    if (!project) {
+      setMixNote('Nothing to put in a project yet.');
+      return;
+    }
+    setMixNote(`Saved a ${project.tracks}-track REAPER project. ${PROJECT_FILE_HINT}`);
+    downloadBlob(project.blob, project.filename);
   };
 
   const exportMix = async () => {
@@ -151,6 +184,10 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
         <button type="button" className="button button--secondary" disabled={saving} onClick={() => void exportMix()}>
           <Icon name="save" size={18} />
           {saving ? 'Saving the mix…' : 'Save this mix as one file'}
+        </button>
+        <button type="button" className="button button--secondary" onClick={exportProject}>
+          <Icon name="save" size={18} />
+          Save a REAPER project
         </button>
       </div>
       {mixNote && <Notice tone="warn">{mixNote}</Notice>}

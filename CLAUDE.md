@@ -62,6 +62,11 @@
 - Disk-path E2E: `VITE_MODEL_MIRROR=/__models` build + model under `dist/__models/`, server-CLI references under `dist/__ref/<scope>/`,
   `vite preview`, then `node scripts/e2e/device-disk-run.mjs http://localhost:4173 <clip.wav> [--webkit]`.
 - Every job status change goes through `transition()`; never assign `status` directly.
+- A stem's sample rate for export is the AudioBuffer's own (`StemPlayer.channelData().sampleRate`), never
+  `context.sampleRate` and never `MODEL_SAMPLE_RATE`: the device path builds buffers at the model rate whatever the
+  context runs at, while `decodeAudioData` resamples a server stem to the context rate. Picking the wrong one detunes
+  the saved file by the ratio (48k vs 44.1k = 8.8%) while in-app playback still sounds right, so it does not show up
+  until someone opens the file.
 - Tag numbers in docs as [M]easured / [V]endor / [E]stimate. Do not present estimates as facts.
 - Per-stem SNR on a stem ≤ −50 dB re mix measures how quiet the stem is, not model error: read `compare-models.ts`'s
   error-re-mix column too (real music, 2026-11-25: fp16w vs fp32 is 39.3 dB at −63.5 dB re mix, error −103.6 dB re mix).

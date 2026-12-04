@@ -7,6 +7,13 @@ import { MODEL_SAMPLE_RATE } from '@stemsplit/core';
 import type { StemChannelState } from './mix-logic.ts';
 import { resolveGains } from './mix-logic.ts';
 
+/** A stem's samples together with the rate they are actually at. */
+export interface StemChannels {
+  readonly left: Float32Array;
+  readonly right: Float32Array;
+  readonly sampleRate: number;
+}
+
 export class StemPlayer {
   readonly #ctx: AudioContext;
   readonly #buffers = new Map<StemName, AudioBuffer>();
@@ -53,12 +60,25 @@ export class StemPlayer {
     }
   }
 
-  /** Planar channel data for export (views into the AudioBuffer; do not mutate). */
-  channelData(stem: StemName): [Float32Array, Float32Array] | null {
+  /**
+   * Planar channel data for export (views into the AudioBuffer; do not mutate).
+   *
+   * `sampleRate` is the BUFFER's own rate, which is the rate of these samples,
+   * and is not interchangeable with either constant nearby: the device path
+   * builds buffers at `MODEL_SAMPLE_RATE` whatever the context runs at, while
+   * `decodeAudioData` resamples a server stem to the context rate. Writing a
+   * header from the wrong one of the two detunes the file by their ratio.
+   */
+  channelData(stem: StemName): StemChannels | null {
     const buf = this.#buffers.get(stem);
     if (!buf) return null;
     const left = buf.getChannelData(0);
-    return [left, buf.numberOfChannels > 1 ? buf.getChannelData(1) : left];
+    return {
+      left,
+      right: buf.numberOfChannels > 1 ? buf.getChannelData(1) : left,
+      // WAV headers carry an integer rate; AudioBuffer types this as a float.
+      sampleRate: Math.round(buf.sampleRate),
+    };
   }
 
   get context(): AudioContext {

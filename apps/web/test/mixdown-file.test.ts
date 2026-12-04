@@ -91,6 +91,16 @@ describe('buildMixdown', () => {
     expect(decoded.channels[0]![0]).toBeCloseTo(0.5, 5);
   });
 
+  it('carries the source sample rate into the header, not a fixed rate', async () => {
+    // A server-routed mix is at the AudioContext rate; a device mix is at 44.1 kHz.
+    const at48 = (frames: number, value: number) => {
+      const plane = new Float32Array(frames).fill(value);
+      return memorySource([plane, plane], 48_000);
+    };
+    const mix = await buildMixdown({ drums: at48(64, 0.5) }, { drums: open() });
+    expect((await decode(mix!.blob)).format.sampleRate).toBe(48_000);
+  });
+
   it('writes 16-bit when asked', async () => {
     const mix = await buildMixdown({ drums: tone(64, 0.5) }, { drums: open() }, 16);
     const decoded = await decode(mix!.blob);

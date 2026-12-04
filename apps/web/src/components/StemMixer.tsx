@@ -43,7 +43,7 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
       for (const stem of stems) {
         const data = player.channelData(stem);
         if (!data) continue;
-        envelopes[stem] = await peakEnvelope(memorySource(data, player.context.sampleRate), WAVE_BINS);
+        envelopes[stem] = await peakEnvelope(memorySource([data.left, data.right], data.sampleRate), WAVE_BINS);
         if (!live) return;
       }
       if (live && Object.keys(envelopes).length > 0) setWaves(scaleEnvelopes(envelopes));
@@ -57,7 +57,8 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
     const out: Partial<Record<StemName, ReturnType<typeof memorySource>>> = {};
     for (const stem of stems) {
       const data = player.channelData(stem);
-      if (data) out[stem] = memorySource(data, player.context.sampleRate);
+      // The buffer's own rate, never the context's: see StemPlayer.channelData.
+      if (data) out[stem] = memorySource([data.left, data.right], data.sampleRate);
     }
     return out;
   }, [player, stems]);
@@ -67,7 +68,7 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
   const exportStem = async (stem: StemName, share: boolean) => {
     const data = player.channelData(stem);
     if (!data) return;
-    const blob = stemToWavBlob(data[0], data[1], 24);
+    const blob = stemToWavBlob(data.left, data.right, 24, data.sampleRate);
     const name = stemFilename(baseName, stem, 24);
     if (share && (await shareFiles([new File([blob], name, { type: 'audio/wav' })]))) return;
     downloadBlob(blob, name);

@@ -98,6 +98,7 @@
   file" (share sheet, else download) and warns with the dB figure when the mix clips.
 - Waveforms are live in `StemMixer` (in-memory sources) and `StoredStems` (OPFS), 160 bins, with the played part
   drawn solid and the rest dimmed. `Waveform` in `components/ui.tsx` is decorative and `aria-hidden`.
+- Shipped as PR #29 (code); the review notes below went in separately as PR #28.
 - 226 tests pass (was 194), typecheck and `build:web` clean. Visual check: rendered the real component against
   synthetic stems at very different levels and screenshotted it in Chromium.
 - Not done, by choice: ONNX provenance metadata (breaks every sha256 pin) and the pre-inference normalisation

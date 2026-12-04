@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { StemName } from '@stemsplit/core';
-import { STEM_LABELS, formatClock } from '@stemsplit/core';
+import type { PeakEnvelope, StemName } from '@stemsplit/core';
+import { STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
-import { Icon, Notice, STEM_COLORS, TopBar, mb } from './ui.tsx';
+import { wavFileSource } from '../platform/wav-source.ts';
+import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
+
+/** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
+const WAVE_BINS = 160;
 
 const base = (name: string) => name.replace(/\.[^.]+$/, '');
 
@@ -28,8 +32,33 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [active, setActive] = useState<StemName | null>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState({ position: 0, duration: 0 });
+  const [waves, setWaves] = useState<Record<string, Float32Array> | null>(null);
 
   useEffect(() => () => audio.current?.pause(), []);
+
+  // Waveforms read straight off the stored WAVs: one block at a time, so six stems
+  // cost a few hundred KB of heap instead of the ~500 MB decoding them would.
+  // Scaled against the loudest stem, so the heights stay comparable.
+  useEffect(() => {
+    if (!complete) return;
+    let live = true;
+    void (async () => {
+      const envelopes: Record<string, PeakEnvelope> = {};
+      for (const { stem, file } of complete.stems) {
+        try {
+          const source = await wavFileSource(file);
+          envelopes[stem] = await peakEnvelope(source, WAVE_BINS);
+        } catch {
+          // A stem we cannot read simply gets no waveform; playing and saving still work.
+        }
+        if (!live) return;
+      }
+      if (live && Object.keys(envelopes).length > 0) setWaves(scaleEnvelopes(envelopes));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [complete]);
 
   if (!complete) {
     return (
@@ -126,6 +155,15 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
                 ) : (
                   <span className="stem-row__meta">{mb(file.size)}</span>
                 )}
+                <div className={waves?.[stem] ? 'stem-row__wave' : 'stem-row__wave stem-row__wave--loading'}>
+                  {waves?.[stem] && (
+                    <Waveform
+                      bins={waves[stem]!}
+                      color={color}
+                      {...(on ? { progress: time.duration > 0 ? time.position / time.duration : 0 } : {})}
+                    />
+                  )}
+                </div>
               </div>
               <button type="button" className="icon-button icon-button--outline" aria-label={`Save ${STEM_LABELS[stem]}`} onClick={() => void saveOne(stem, file, url)}>
                 <Icon name="save" size={18} />

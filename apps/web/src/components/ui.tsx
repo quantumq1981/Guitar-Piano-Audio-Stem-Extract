@@ -127,4 +127,36 @@ export function Notice({ tone, icon, title, children }: { tone: 'info' | 'proble
   );
 }
 
+/**
+ * Peak-envelope waveform: one mirrored bar per bin, already scaled against the
+ * mixture by `scaleEnvelopes`, so a quiet stem draws short. Values are 0–1.
+ *
+ * `progress` (0–1) dims the part not yet played. Decorative: the row names the
+ * stem and the transport reports the position, so this carries no information of
+ * its own and stays out of the accessibility tree.
+ */
+export function Waveform({ bins, color, progress }: { bins: Float32Array; color: string; progress?: number }) {
+  if (bins.length === 0) return null;
+  const played = progress === undefined ? null : Math.min(1, Math.max(0, progress)) * bins.length;
+  return (
+    <svg className="wave" viewBox={`0 0 ${bins.length} 2`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      {Array.from(bins, (v, i) => {
+        // Floor at a hairline so silence still reads as a centre line, not a gap.
+        const h = Math.max(0.03, Math.min(1, v));
+        return (
+          <rect
+            key={i}
+            x={i + 0.15}
+            y={1 - h}
+            width={0.7}
+            height={h * 2}
+            fill={color}
+            opacity={played === null || i < played ? 1 : 0.32}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
 export const mb = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);

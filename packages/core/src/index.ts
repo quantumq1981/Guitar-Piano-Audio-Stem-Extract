@@ -5,6 +5,8 @@ export * from './dsp/channels.ts';
 export * from './dsp/fft.ts';
 export * from './dsp/spatial-split.ts';
 export * from './dsp/metrics.ts';
+export * from './dsp/envelope.ts';
+export * from './dsp/mixdown.ts';
 export * from './codec/wav.ts';
 export * from './codec/stem-wav-sink.ts';
 export * from './capability/probe.ts';

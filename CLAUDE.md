@@ -78,6 +78,27 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
+## Review (2026-12-04) — external repo `AudioSplitter`/`ComfyAudio` (Aryan Rogye), evaluated for reusable ideas
+Native SwiftUI + Core ML app: UVR-MDX-NET (`[1,4,2560,256]` spectrogram tiles, n_fft 5120 / hop 1024, 2 stems —
+instrumental, and vocals by subtraction with a 1.01 compensation factor), a 2-track timeline editor, yt-dlp download,
+FFmpeg mp3 conversion, a FluidAudio voice-clone demo. **No code is reusable**: different language/runtime, LGPL-2.1+,
+and the repo has zero tests. Its separation stack is behind ours on every axis (whole mixture in RAM, no streaming to
+disk, no resume, fake asymptotic progress `1-exp(-t/52)` capped at 0.97, naive linear-interpolation resampler).
+Three ideas were worth keeping, all re-derived rather than copied:
+- **Streaming peak-envelope waveforms**: read a stem bin by bin, keep max|x| across channels per bin. Bounded memory,
+  works straight off an OPFS WAV. Their flaw to avoid: normalising per stem, which makes a quiet stem look loud —
+  scale every stem by the mix peak instead.
+- **Stems played from disk, scheduled on one clock** (their `AVAudioStagePlaybackAdapter`): the direction for the open
+  "synced mixer from disk" item. `StemMixer` decodes to AudioBuffers (≈ 508 MB for 6 stems × 4 min [E]), so it cannot
+  run on a phone; `StoredStems` streams but plays one stem at a time.
+- **Mixdown export** of the current fader/solo/mute state as one file (their `AVAudioStageMixExporterAdapter`).
+Rejected: stamping provenance into the ONNX artifact (their converter does this in Core ML metadata) — it changes the
+graph bytes, so it breaks `MOBILE_STAGE4_CANDIDATE`, the registry sha256 pins and every stored run's `graphSha256`.
+Untested hypothesis raised by their voice-clone pre-conditioning (`referenceTargetPeak`/`referenceMaxGain`): peak-normalise
+the mixture before inference and apply the inverse scalar to every stem. Linear, so the mixture sum is preserved exactly;
+it may lift the fp16 noise floor on near-silent stems, which is what sets our 40 dB parity floor. A no-op if the graph
+already normalises internally — `compare-models.ts` would show that in one run.
+
 ## Status (2026-11-26, latest) — app redesign: one screen per step
 - Owner approved the design canvas (https://claude.ai/artifact/NLjadeumgETCo9wJf1rcDR): home → choose stems → working → paused / stems.
 - Pure flow logic in `packages/core/src/ui/flow.ts` (`screenFor`, `scopeOptions`, `planFor`, `partProgress`, plain-language

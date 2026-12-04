@@ -62,6 +62,11 @@
 - Disk-path E2E: `VITE_MODEL_MIRROR=/__models` build + model under `dist/__models/`, server-CLI references under `dist/__ref/<scope>/`,
   `vite preview`, then `node scripts/e2e/device-disk-run.mjs http://localhost:4173 <clip.wav> [--webkit]`.
 - Every job status change goes through `transition()`; never assign `status` directly.
+- A stem's sample rate for export is the AudioBuffer's own (`StemPlayer.channelData().sampleRate`), never
+  `context.sampleRate` and never `MODEL_SAMPLE_RATE`: the device path builds buffers at the model rate whatever the
+  context runs at, while `decodeAudioData` resamples a server stem to the context rate. Picking the wrong one detunes
+  the saved file by the ratio (48k vs 44.1k = 8.8%) while in-app playback still sounds right, so it does not show up
+  until someone opens the file.
 - Tag numbers in docs as [M]easured / [V]endor / [E]stimate. Do not present estimates as facts.
 - Per-stem SNR on a stem ≤ −50 dB re mix measures how quiet the stem is, not model error: read `compare-models.ts`'s
   error-re-mix column too (real music, 2026-11-25: fp16w vs fp32 is 39.3 dB at −63.5 dB re mix, error −103.6 dB re mix).
@@ -78,20 +83,45 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
+## Status (2026-12-04, latest) — waveforms and mixdown export
+- `packages/core/src/dsp/envelope.ts`: `peakEnvelope(source, bins)` — one pass over a `FrameSource`, one max|x| per bin
+  across channels, memory bounded by the read block. Bin `i` is [floor(i·F/B), floor((i+1)·F/B)): every frame lands in
+  exactly one bin (integer-division bin sizes drop up to B−1 frames at the end). NaN/Inf are ignored, not propagated.
+  `scaleEnvelopes(set, referencePeak?)` divides a whole set by ONE shared peak — never per stem, or a −60 dB piano
+  draws as tall as the drums.
+- `packages/core/src/dsp/mixdown.ts`: `mixdown(tracks, sink, opts)` — block-wise sum of `FrameSource`s with resolved
+  gains, longest source wins, a short stem pads with silence, `gain === 0` skips the read entirely. Samples are NOT
+  altered: the measured `peak` comes back and the integer encoders clamp, so the stems-sum-to-mixture identity holds
+  (same rule as `pipeline.ts`). Solo/mute stay in the UI (`resolveGains`), not in core.
+- `packages/core/src/codec/wav.ts`: added `decodePcmBlock`, the inverse of `encodePcmBlock`, decoding a block from any
+  frame offset into caller-supplied buffers. `decodeWav` now calls it, so there is one decoder.
+- `apps/web/src/platform/wav-source.ts`: `wavFileSource(blob)` — a `FrameSource` over an OPFS WAV via blob slices.
+  Rejects a partial/foreign file (`storedStem`), pads past the end with silence, feeds both channels from a mono file.
+  This is what lets `StoredStems` draw six waveforms off disk instead of the ~500 MB decoding them would cost.
+- `apps/web/src/audio/mixdown-file.ts`: `buildMixdown(sources, states, bits)` → WAV `Blob` assembled from block-sized
+  parts (never one contiguous buffer). Returns null when nothing is audible. `StemMixer` has "Save this mix as one
+  file" (share sheet, else download) and warns with the dB figure when the mix clips.
+- Waveforms are live in `StemMixer` (in-memory sources) and `StoredStems` (OPFS), 160 bins, with the played part
+  drawn solid and the rest dimmed. `Waveform` in `components/ui.tsx` is decorative and `aria-hidden`.
+- Shipped as PR #29 (code); the review notes below went in separately as PR #28.
+- 226 tests pass (was 194), typecheck and `build:web` clean. Visual check: rendered the real component against
+  synthetic stems at very different levels and screenshotted it in Chromium.
+- Not done, by choice: ONNX provenance metadata (breaks every sha256 pin) and the pre-inference normalisation
+  measurement (needs the 143 MB artifact fetched and a `compare-models.ts` run).
+
 ## Review (2026-12-04) — external repo `AudioSplitter`/`ComfyAudio` (Aryan Rogye), evaluated for reusable ideas
 Native SwiftUI + Core ML app: UVR-MDX-NET (`[1,4,2560,256]` spectrogram tiles, n_fft 5120 / hop 1024, 2 stems —
 instrumental, and vocals by subtraction with a 1.01 compensation factor), a 2-track timeline editor, yt-dlp download,
 FFmpeg mp3 conversion, a FluidAudio voice-clone demo. **No code is reusable**: different language/runtime, LGPL-2.1+,
 and the repo has zero tests. Its separation stack is behind ours on every axis (whole mixture in RAM, no streaming to
 disk, no resume, fake asymptotic progress `1-exp(-t/52)` capped at 0.97, naive linear-interpolation resampler).
-Three ideas were worth keeping, all re-derived rather than copied:
-- **Streaming peak-envelope waveforms**: read a stem bin by bin, keep max|x| across channels per bin. Bounded memory,
-  works straight off an OPFS WAV. Their flaw to avoid: normalising per stem, which makes a quiet stem look loud —
-  scale every stem by the mix peak instead.
-- **Stems played from disk, scheduled on one clock** (their `AVAudioStagePlaybackAdapter`): the direction for the open
-  "synced mixer from disk" item. `StemMixer` decodes to AudioBuffers (≈ 508 MB for 6 stems × 4 min [E]), so it cannot
-  run on a phone; `StoredStems` streams but plays one stem at a time.
-- **Mixdown export** of the current fader/solo/mute state as one file (their `AVAudioStageMixExporterAdapter`).
+Three ideas were worth keeping, all re-derived rather than copied. Two are built (see the 2026-12-04 status below):
+- **Streaming peak-envelope waveforms** — built. Their flaw to avoid: normalising per stem, which makes a quiet stem
+  look loud; scale every stem by the mix peak instead.
+- **Mixdown export** of the current fader/solo/mute state as one file (their `AVAudioStageMixExporterAdapter`) — built.
+- **Stems played from disk, scheduled on one clock** (their `AVAudioStagePlaybackAdapter`): still open, and the
+  direction for the "synced mixer from disk" item. `StemMixer` decodes to AudioBuffers (≈ 508 MB for 6 stems × 4 min
+  [E]), so it cannot run on a phone; `StoredStems` streams but plays one stem at a time.
 Rejected: stamping provenance into the ONNX artifact (their converter does this in Core ML metadata) — it changes the
 graph bytes, so it breaks `MOBILE_STAGE4_CANDIDATE`, the registry sha256 pins and every stored run's `graphSha256`.
 Untested hypothesis raised by their voice-clone pre-conditioning (`referenceTargetPeak`/`referenceMaxGain`): peak-normalise
@@ -99,7 +129,7 @@ the mixture before inference and apply the inverse scalar to every stem. Linear,
 it may lift the fp16 noise floor on near-silent stems, which is what sets our 40 dB parity floor. A no-op if the graph
 already normalises internally — `compare-models.ts` would show that in one run.
 
-## Status (2026-11-26, latest) — app redesign: one screen per step
+## Status (2026-11-26) — app redesign: one screen per step
 - Owner approved the design canvas (https://claude.ai/artifact/NLjadeumgETCo9wJf1rcDR): home → choose stems → working → paused / stems.
 - Pure flow logic in `packages/core/src/ui/flow.ts` (`screenFor`, `scopeOptions`, `planFor`, `partProgress`, plain-language
   `problemCopy`, `pauseMessage`; tests `packages/core/test/flow.test.ts`). Components only render it: `Home`, `ChooseStems`,

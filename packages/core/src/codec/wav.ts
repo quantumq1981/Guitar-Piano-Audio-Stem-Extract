@@ -98,6 +98,59 @@ export function encodePcmBlock(planar: readonly Float32Array[], sampleFormat: Wa
   return out;
 }
 
+/**
+ * De-interleave PCM bytes into planar channels — the inverse of `encodePcmBlock`.
+ *
+ * Takes a block from anywhere in the data chunk, so a reader can seek instead of
+ * decoding a whole file: `bytes` must start on a frame boundary and hold whole
+ * frames. Writes into `out` when given (one array per channel, each ≥ frames long)
+ * so a streaming reader can reuse its buffers.
+ */
+export function decodePcmBlock(
+  bytes: Uint8Array,
+  sampleFormat: WavSampleFormat,
+  channels: number,
+  out?: readonly Float32Array[],
+): readonly Float32Array[] {
+  if (!Number.isInteger(channels) || channels < 1) throw new RangeError(`Invalid channel count ${channels}`);
+  const bps = bytesPerSample(sampleFormat);
+  const stride = bps * channels;
+  if (bytes.byteLength % stride !== 0) {
+    throw new RangeError(`PCM block of ${bytes.byteLength} bytes is not a whole number of ${stride}-byte frames`);
+  }
+  const frames = bytes.byteLength / stride;
+  const planar = out ?? Array.from({ length: channels }, () => new Float32Array(frames));
+  if (planar.length < channels) throw new RangeError(`Expected ${channels} output channels, got ${planar.length}`);
+  for (const p of planar.slice(0, channels)) {
+    if (p.length < frames) throw new RangeError(`Output channel holds ${p.length} frames, need ${frames}`);
+  }
+
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let o = 0;
+  for (let i = 0; i < frames; i++) {
+    for (let c = 0; c < channels; c++) {
+      let s: number;
+      switch (sampleFormat) {
+        case 'pcm16':
+          s = v.getInt16(o, true) / 32768;
+          break;
+        case 'pcm24': {
+          let x = bytes[o]! | (bytes[o + 1]! << 8) | (bytes[o + 2]! << 16);
+          if (x & 0x80_0000) x |= ~0xff_ffff;
+          s = x / 8_388_608;
+          break;
+        }
+        case 'float32':
+          s = v.getFloat32(o, true);
+          break;
+      }
+      planar[c]![i] = s;
+      o += bps;
+    }
+  }
+  return planar;
+}
+
 export function encodeWav(planar: readonly Float32Array[], format: WavFormat): Uint8Array {
   if (planar.length !== format.channels) throw new RangeError('planar.length must equal format.channels');
   const frames = planar[0]?.length ?? 0;
@@ -158,31 +211,14 @@ export function decodeWav(bytes: Uint8Array): DecodedWav {
 
   const format: WavFormat = { sampleRate: fmt.sampleRate, channels: fmt.channels, sampleFormat };
   validateFormat(format);
-  const bps = bytesPerSample(sampleFormat);
-  const frames = Math.floor(dataLength / (bps * fmt.channels));
-  const channels = Array.from({ length: fmt.channels }, () => new Float32Array(frames));
-  let o = dataOffset;
-  for (let i = 0; i < frames; i++) {
-    for (let c = 0; c < fmt.channels; c++) {
-      let s: number;
-      switch (sampleFormat) {
-        case 'pcm16':
-          s = v.getInt16(o, true) / 32768;
-          break;
-        case 'pcm24': {
-          let x = bytes[o]! | (bytes[o + 1]! << 8) | (bytes[o + 2]! << 16);
-          if (x & 0x80_0000) x |= ~0xff_ffff;
-          s = x / 8_388_608;
-          break;
-        }
-        case 'float32':
-          s = v.getFloat32(o, true);
-          break;
-      }
-      channels[c]![i] = s;
-      o += bps;
-    }
-  }
+  const stride = bytesPerSample(sampleFormat) * fmt.channels;
+  // A trailing partial frame is dropped rather than half-decoded.
+  const frames = Math.floor(dataLength / stride);
+  const channels = decodePcmBlock(
+    bytes.subarray(dataOffset, dataOffset + frames * stride),
+    sampleFormat,
+    fmt.channels,
+  ) as Float32Array[];
   return { format, channels };
 }
 

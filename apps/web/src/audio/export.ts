@@ -1,9 +1,17 @@
 /** Client-side export: WAV via the shared core codec, shared with the Web Share API when possible. */
 import type { StemName } from '@stemsplit/core';
-import { MODEL_SAMPLE_RATE, encodeWav } from '@stemsplit/core';
+import { encodeWav } from '@stemsplit/core';
 
-export function stemToWavBlob(left: Float32Array, right: Float32Array, bits: 16 | 24): Blob {
-  const bytes = encodeWav([left, right], { sampleRate: MODEL_SAMPLE_RATE, channels: 2, sampleFormat: bits === 16 ? 'pcm16' : 'pcm24' });
+/**
+ * Wraps a stem's samples in a WAV container.
+ *
+ * `sampleRate` is required and must be the rate the samples are ACTUALLY at
+ * (`StemPlayer.channelData().sampleRate`), not a model constant: a server stem
+ * has been resampled to the AudioContext rate, so a hard-coded rate detunes the
+ * file by the ratio between them.
+ */
+export function stemToWavBlob(left: Float32Array, right: Float32Array, bits: 16 | 24, sampleRate: number): Blob {
+  const bytes = encodeWav([left, right], { sampleRate, channels: 2, sampleFormat: bits === 16 ? 'pcm16' : 'pcm24' });
   return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'audio/wav' });
 }
 

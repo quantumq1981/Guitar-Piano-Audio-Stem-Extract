@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
-import type { StemName } from '@stemsplit/core';
-import { STEM_LABELS } from '@stemsplit/core';
+import { useEffect, useMemo, useState } from 'react';
+import type { PeakEnvelope, StemName } from '@stemsplit/core';
+import { STEM_LABELS, memorySource, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import type { StemPlayer } from '../audio/stem-player.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
 import { downloadBlob, shareFiles, stemFilename, stemToWavBlob } from '../audio/export.ts';
-import { Icon, STEM_COLORS } from './ui.tsx';
+import { buildMixdown, mixdownFilename } from '../audio/mixdown-file.ts';
+import { Icon, Notice, STEM_COLORS, Waveform } from './ui.tsx';
 
+/** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
+const WAVE_BINS = 160;
 
 interface Channel extends StemChannelState {
   readonly slider: number;
@@ -18,6 +21,9 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
   );
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
+  const [waves, setWaves] = useState<Record<string, Float32Array> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [mixNote, setMixNote] = useState<string | null>(null);
 
   useEffect(() => player.applyMix(channels), [channels, player]);
   useEffect(() => {
@@ -28,15 +34,64 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
     return () => clearInterval(id);
   }, [player]);
 
+  // One envelope per stem, all scaled against the loudest stem so the heights stay
+  // comparable: a near-silent piano must look near-silent next to the drums.
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const envelopes: Record<string, PeakEnvelope> = {};
+      for (const stem of stems) {
+        const data = player.channelData(stem);
+        if (!data) continue;
+        envelopes[stem] = await peakEnvelope(memorySource([data.left, data.right], data.sampleRate), WAVE_BINS);
+        if (!live) return;
+      }
+      if (live && Object.keys(envelopes).length > 0) setWaves(scaleEnvelopes(envelopes));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [player, stems]);
+
+  const sources = useMemo(() => {
+    const out: Partial<Record<StemName, ReturnType<typeof memorySource>>> = {};
+    for (const stem of stems) {
+      const data = player.channelData(stem);
+      // The buffer's own rate, never the context's: see StemPlayer.channelData.
+      if (data) out[stem] = memorySource([data.left, data.right], data.sampleRate);
+    }
+    return out;
+  }, [player, stems]);
+
   const patch = (stem: string, p: Partial<Channel>) => setChannels((c) => ({ ...c, [stem]: { ...c[stem]!, ...p } }));
 
   const exportStem = async (stem: StemName, share: boolean) => {
     const data = player.channelData(stem);
     if (!data) return;
-    const blob = stemToWavBlob(data[0], data[1], 24);
+    const blob = stemToWavBlob(data.left, data.right, 24, data.sampleRate);
     const name = stemFilename(baseName, stem, 24);
     if (share && (await shareFiles([new File([blob], name, { type: 'audio/wav' })]))) return;
     downloadBlob(blob, name);
+  };
+
+  const exportMix = async () => {
+    setSaving(true);
+    setMixNote(null);
+    try {
+      const mix = await buildMixdown(sources, channels);
+      if (!mix) {
+        setMixNote('Nothing to save — every stem is muted.');
+        return;
+      }
+      const name = mixdownFilename(baseName, 24);
+      // Over full scale the 24-bit encoding clamps; say so rather than hand back a file that crackles.
+      if (mix.peak > 1) setMixNote(`Saved, but the mix peaks at ${(20 * Math.log10(mix.peak)).toFixed(1)} dB over full scale and is clipped. Pull the faders down and save again for a clean file.`);
+      const file = new File([mix.blob], name, { type: 'audio/wav' });
+      if (await shareFiles([file])) return;
+      downloadBlob(mix.blob, name);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -54,6 +109,7 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
         {stems.map((stem) => {
           const ch = channels[stem]!;
           const color = STEM_COLORS[stem];
+          const bins = waves?.[stem];
           return (
             <li className="stem-row channel" key={stem}>
               <div className="stem-row__main">
@@ -74,6 +130,9 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
                     patch(stem, { slider, gain: sliderToGain(slider) });
                   }}
                 />
+                <div className={bins ? 'stem-row__wave' : 'stem-row__wave stem-row__wave--loading'}>
+                  {bins && <Waveform bins={bins} color={color} progress={player.duration > 0 ? position / player.duration : 0} />}
+                </div>
               </div>
               <button type="button" className={ch.soloed ? 'toggle toggle--on' : 'toggle'} aria-pressed={ch.soloed} aria-label={`Solo ${STEM_LABELS[stem]}`} onClick={() => patch(stem, { soloed: !ch.soloed })}>
                 Solo
@@ -88,6 +147,13 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
           );
         })}
       </ul>
+      <div className="mixer__actions">
+        <button type="button" className="button button--secondary" disabled={saving} onClick={() => void exportMix()}>
+          <Icon name="save" size={18} />
+          {saving ? 'Saving the mix…' : 'Save this mix as one file'}
+        </button>
+      </div>
+      {mixNote && <Notice tone="warn">{mixNote}</Notice>}
     </section>
   );
 }

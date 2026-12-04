@@ -179,3 +179,26 @@ input[type='range'] { width: 100%; min-height: 28px; accent-color: var(--accent)
 .stems audio { width: 100%; }
 .threads { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .threads select { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-height: 44px; min-width: 64px; }
+
+/* Peak-envelope waveform (components/ui.tsx Waveform). Height is set by the row;
+   the SVG stretches, so bar geometry never depends on the container width. */
+.wave {
+  display: block;
+  width: 100%;
+  height: 26px;
+}
+.stem-row__wave {
+  width: 100%;
+  margin-top: 6px;
+}
+.stem-row__wave--loading {
+  height: 26px;
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+.mixer__actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}

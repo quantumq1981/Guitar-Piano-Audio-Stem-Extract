@@ -68,6 +68,8 @@
 - Do not abort local runs on Compute Pressure: Chromium's `critical` is CPU utilisation, i.e. our own threads (measured).
 - Device runs on phones/tablets go through OPFS (disk path), never in-memory: decode → transfer → worker stores `input.f32` and
   drops it BEFORE creating the session (the two memory phases must not overlap). A new run's stored predecessor counts as free space.
+- From-disk mixer E2E: `scripts/e2e/disk-mixer.mjs` (see the status below). The page must be cross-origin isolated or
+  `SharedArrayBuffer` is absent and the mixer refuses to start; `vite preview` sets the headers, GitHub Pages needs the SW.
 - Disk-path E2E: `VITE_MODEL_MIRROR=/__models` build + model under `dist/__models/`, server-CLI references under `dist/__ref/<scope>/`,
   `vite preview`, then `node scripts/e2e/device-disk-run.mjs http://localhost:4173 <clip.wav> [--webkit]`.
 - Every job status change goes through `transition()`; never assign `status` directly.
@@ -92,7 +94,52 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-04, latest) — waveforms and mixdown export
+## Status (2026-12-04, latest) — pull-request CI gate, and the from-disk synced mixer
+- `.github/workflows/checks.yml` closes the gap below: every pull request now runs `typecheck`, the WHOLE `npm test`
+  suite and `build:web`. It installs ffmpeg first, because `packages/server/test/api.test.ts` drives the real adapter
+  and `ubuntu-latest` ships neither binary. Verified non-vacuous by injecting a type error and a logic regression.
+- **From-disk mixer**: all six stems play together off OPFS, sample-locked, with live faders, for ~5 MB instead of the
+  ~508 MB [E] `StemMixer` needs. This is what makes a mixer possible on a phone at all.
+  - `packages/core/src/dsp/mix-ring.ts`: `mixRingLayout` + `MixRing`, a single-producer/single-consumer planar ring
+    over one `SharedArrayBuffer` — 6 int32 control slots, one float32 gain per stem, then `stems × channels ×
+    capacityFrames` of audio. **One cursor pair for all stems**, so they cannot drift: a stem's frame N is at a fixed
+    offset from every other stem's frame N, and the write cursor is published with `Atomics.store` only after every
+    sample of the block is in place. 2 s of 7 stereo stems at 44.1 kHz is 4.9 MB, and a song ten times longer costs
+    exactly the same. `reset()` bumps an epoch (published last, so it carries the zeroed cursors and the new length).
+  - `packages/core/src/dsp/mix-quantum.ts`: the audio thread's arithmetic, pure and allocation-free. `sumStems` writes
+    on the first contributing stem rather than accumulating into a stale buffer, interpolates each gain across the
+    quantum (no zipper clicks), feeds a mono stem's last channel to the rest, and does not clamp. `stepGains` caps the
+    per-quantum movement and **holds** on a non-finite target, because a NaN reaching the audio thread would silence
+    the output permanently. `primedForPlayback` is the preroll rule.
+  - `apps/web/src/audio/`: `mixer.worklet.ts` (audio thread; configured through `processorOptions`, which arrive
+    synchronously at construction — a `postMessage` races the first `process()`), `disk-feeder.worker.ts` (reads
+    8192-frame blocks from every stem through `wavFileSource` and publishes them as a unit), `disk-stem-player.ts`
+    (public API, deliberately the same shape as `StemPlayer`), `use-disk-mixer.ts` (React state + plain-language
+    blocker copy).
+  - `StoredStems` prefers the synced mixer and keeps the one-at-a-time `<audio>` path as the fallback, saying why when
+    it cannot run. Waveform playheads come off the shared clock, so every row shows the same position.
+- Invariants this path adds:
+  - **An AudioWorklet does not resample.** Unlike `AudioBufferSourceNode`, nothing resamples for it, so the context
+    must already run at the stems' rate; `create()` refuses (`context-rate`) rather than play a 44.1 kHz stem at
+    48 kHz, 8.8% sharp. The three other refusals are no SharedArrayBuffer, no AudioWorklet, and stems that disagree.
+  - `MixRing.totalFrames` is **frames the current epoch will deliver**, not the song's length: the read cursor
+    restarts at zero on every reset, so after a seek the song's own length is wrong. The feeder writes it before
+    `reset()`. Getting this wrong starves the tail of a forward seek for the rest of the run.
+  - The consumer must not read a freshly reset ring before the producer is ahead (`primedForPlayback`, 50 ms): those
+    frames are counted as underruns and the UI then warns about a dropout that never happened. Waiting for
+    `min(preroll, epoch frames)` is what keeps a seek into the last 0.4 s from hanging.
+- `scripts/e2e/disk-mixer.mjs` (Chromium; `--webkit` wired but not run here, this container has only Chromium):
+  **Part A** loads the BUILT worklet asset into an `OfflineAudioContext` over a ring laid out by maths written
+  independently in the test, and compares every sample with a mix computed in Node — 145.6 / 145.9 dB, so if core's
+  layout and the test's ever disagree the test fails rather than agreeing with itself. **Part B** drives the real
+  `DiskStemPlayer` against synthetic stems written into OPFS: one clock, seek both ways, pause, 0 underruns.
+  Both regressions above were found by it and each assertion was re-checked by re-injecting its bug.
+- Run it with: `npm run build:web`, `npx vite preview --port 4173` in `apps/web` (preview sets COOP/COEP, so the page
+  is cross-origin isolated), then `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/disk-mixer.mjs http://localhost:4173`.
+- 274 tests pass (was 232), typecheck and `build:web` clean.
+- Still open from the review: the pre-inference peak-normalisation measurement (needs the 143 MB artifact).
+
+## Status (2026-12-04) — waveforms and mixdown export
 - `packages/core/src/dsp/envelope.ts`: `peakEnvelope(source, bins)` — one pass over a `FrameSource`, one max|x| per bin
   across channels, memory bounded by the read block. Bin `i` is [floor(i·F/B), floor((i+1)·F/B)): every frame lands in
   exactly one bin (integer-division bin sizes drop up to B−1 frames at the end). NaN/Inf are ignored, not propagated.
@@ -132,13 +179,13 @@ instrumental, and vocals by subtraction with a 1.01 compensation factor), a 2-tr
 FFmpeg mp3 conversion, a FluidAudio voice-clone demo. **No code is reusable**: different language/runtime, LGPL-2.1+,
 and the repo has zero tests. Its separation stack is behind ours on every axis (whole mixture in RAM, no streaming to
 disk, no resume, fake asymptotic progress `1-exp(-t/52)` capped at 0.97, naive linear-interpolation resampler).
-Three ideas were worth keeping, all re-derived rather than copied. Two are built (see the 2026-12-04 status below):
+Three ideas were worth keeping, all re-derived rather than copied. All three are now built (see the statuses below):
 - **Streaming peak-envelope waveforms** — built. Their flaw to avoid: normalising per stem, which makes a quiet stem
   look loud; scale every stem by the mix peak instead.
 - **Mixdown export** of the current fader/solo/mute state as one file (their `AVAudioStageMixExporterAdapter`) — built.
-- **Stems played from disk, scheduled on one clock** (their `AVAudioStagePlaybackAdapter`): still open, and the
-  direction for the "synced mixer from disk" item. `StemMixer` decodes to AudioBuffers (≈ 508 MB for 6 stems × 4 min
-  [E]), so it cannot run on a phone; `StoredStems` streams but plays one stem at a time.
+- **Stems played from disk, scheduled on one clock** (their `AVAudioStagePlaybackAdapter`) — built, but not the way
+  they do it: they schedule one node per stem on a shared clock, we mix the stems ourselves on the audio thread out of
+  one shared ring, so sample-lock is structural rather than scheduled. See the from-disk mixer status below.
 Rejected: stamping provenance into the ONNX artifact (their converter does this in Core ML metadata) — it changes the
 graph bytes, so it breaks `MOBILE_STAGE4_CANDIDATE`, the registry sha256 pins and every stored run's `graphSha256`.
 Untested hypothesis raised by their voice-clone pre-conditioning (`referenceTargetPeak`/`referenceMaxGain`): peak-normalise

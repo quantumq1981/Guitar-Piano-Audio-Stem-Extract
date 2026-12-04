@@ -19,8 +19,10 @@
  * real DiskStemPlayer, and checks it plays together, seeks, and reports no
  * underruns.
  */
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 // Playwright is pre-installed in CI images and resolved via NODE_PATH, which ESM ignores.
 const { chromium, webkit } = createRequire(import.meta.url)('playwright');
 
@@ -65,14 +67,23 @@ const snr = (ref, got) => {
   return 10 * Math.log10(sig / err);
 };
 
-const browser = await (useWebkit ? webkit : chromium).launch();
-const page = await browser.newPage();
+/**
+ * WebKit refuses `navigator.storage.getDirectory()` in an ephemeral session —
+ * the same UnknownError Safari Private Browsing gives — so OPFS needs a real
+ * profile on disk. Same convention as device-disk-run.mjs and stage4-resume.mjs.
+ */
+const browser = useWebkit ? null : await chromium.launch();
+const context = browser
+  ? await browser.newContext()
+  : await webkit.launchPersistentContext(mkdtempSync(join(tmpdir(), 'disk-mixer-')));
+const page = context.pages()[0] ?? (await context.newPage());
 page.on('console', (m) => {
   if (m.type() === 'error') console.error('  page error:', m.text());
 });
 await page.goto(`${origin}/?debug`, { waitUntil: 'load' });
 
 const isolated = await page.evaluate(() => globalThis.crossOriginIsolated === true);
+console.log(`engine: ${useWebkit ? 'WebKit' : 'Chromium'} · ${await page.evaluate(() => navigator.userAgent)}`);
 console.log(`cross-origin isolated: ${isolated}`);
 if (!isolated) throw new Error('Page is not cross-origin isolated; SharedArrayBuffer is unavailable');
 
@@ -291,6 +302,67 @@ check(
 check(realtime.pausedHolds, 'pause holds the position');
 check(realtime.underrunFrames === 0, `fed from disk without a dropout (${realtime.underrunFrames} frames)`);
 
-await browser.close();
+// ---------------------------------------------------------------- Part C -----
+// The same path a person takes: the diagnostics card, which is also how a
+// physical phone (where Playwright cannot reach) answers for itself.
+console.log('\nPart C — the on-device self-check card, driven as a person would');
+await page.goto(`${origin}/#diagnostics`, { waitUntil: 'load' });
+await page.getByRole('button', { name: 'Check the synced mixer' }).click();
+await page.waitForSelector('.mixer-check pre', { timeout: 60_000 });
+await page.waitForFunction(() => !document.querySelector('.mixer-check button')?.disabled, { timeout: 60_000 });
+const verdict = (await page.locator('.mixer-check__verdict').textContent())?.trim() ?? '';
+const report = (await page.locator('.mixer-check pre').textContent()) ?? '';
+for (const line of report.split('\n')) if (line.trim()) console.log(`    ${line}`);
+check(verdict === 'Works on this device', `the card reports success (${verdict})`);
+check(/Dropouts: none/.test(report), 'the card measured no dropouts');
+check(/stems together for \d/.test(report), 'the card actually played, rather than only probing features');
+
+// ---------------------------------------------------------------- Part D -----
+// A browser that will not start audio must be reported, not hung. `resume()`
+// does not reject in that case: the spec leaves its promise unsettled for ever,
+// so an unbounded await would freeze the card with its button disabled AND skip
+// the cleanup that deletes the test stems. No browser flag reaches this state
+// in headless, so inject exactly the behaviour the spec mandates.
+console.log('\nPart D — a device that refuses to start audio');
+await context.addInitScript(() => {
+  // Both halves of the real condition: the context stays suspended AND the
+  // promise never settles. Injecting only the second leaves audio genuinely
+  // running, so the check would honestly pass and prove nothing.
+  Object.defineProperty(BaseAudioContext.prototype, 'state', { get: () => 'suspended', configurable: true });
+  AudioContext.prototype.resume = function neverSettles() {
+    return new Promise(() => {});
+  };
+});
+// A distinct URL, not just a new hash: navigating to the same document with a
+// different fragment does not reload it, so the init script above would never
+// run and this part would quietly re-measure a working device.
+await page.goto(`${origin}/?blocked=1#diagnostics`, { waitUntil: 'load' });
+const injected = await page.evaluate(() => new AudioContext().state);
+check(injected === 'suspended', `the refusal is actually injected (context reads "${injected}")`);
+const blockedStart = Date.now();
+await page.getByRole('button', { name: 'Check the synced mixer' }).click();
+let blockedVerdict = '(the check never returned)';
+try {
+  await page.waitForFunction(() => !document.querySelector('.mixer-check button')?.disabled, { timeout: 20_000 });
+  blockedVerdict = (await page.locator('.mixer-check__verdict').textContent())?.trim() ?? '';
+} catch {
+  /* left as "never returned", which is the failure this part exists for */
+}
+const blockedMs = Date.now() - blockedStart;
+// Nothing may be left behind in storage when the check gives up.
+const leftovers = await page.evaluate(async () => {
+  const root = await navigator.storage.getDirectory();
+  const names = [];
+  for await (const name of root.keys()) names.push(name);
+  return names.filter((n) => n.includes('selfcheck'));
+});
+console.log(`  returned in ${blockedMs} ms with: ${blockedVerdict}`);
+console.log(`  leftover storage entries: ${leftovers.length === 0 ? 'none' : leftovers.join(', ')}`);
+check(blockedVerdict === 'Could not measure playback', `reports the refusal instead of hanging (${blockedVerdict})`);
+check(blockedMs < 15_000, `gives up promptly (${blockedMs} ms)`);
+check(leftovers.length === 0, 'deletes its test stems even when it gives up');
+
+await context.close();
+if (browser) await browser.close();
 console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);

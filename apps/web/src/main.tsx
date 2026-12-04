@@ -13,6 +13,17 @@ const BASE = import.meta.env.BASE_URL;
 const RELOAD_FLAG = 'stemsplit.coiReloaded';
 
 /**
+ * Same `?debug` convention `session.ts` uses for the AudioBuffer player: lets
+ * `scripts/e2e/disk-mixer.mjs` drive the from-disk mixer against stems it wrote
+ * into OPFS, without needing a real separation run and the 143 MB artifact.
+ */
+if (new URLSearchParams(location.search).has('debug')) {
+  void import('./audio/disk-stem-player.ts').then(({ DiskStemPlayer, diskMixerSupported }) => {
+    (globalThis as { __stemsplitDiskMixer?: unknown }).__stemsplitDiskMixer = { DiskStemPlayer, diskMixerSupported };
+  });
+}
+
+/**
  * The service worker injects COOP/COEP (static hosts like GitHub Pages cannot).
  * A page loaded before the SW controlled it is not cross-origin isolated, so
  * reload exactly once after the SW takes control. The sessionStorage flag stops

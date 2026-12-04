@@ -59,7 +59,7 @@ await page.waitForSelector('.mixer', { timeout: 600_000 });
 console.log(`device path finished in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 const stems = await page.$$eval('.stem-row__name', (els) => els.map((e) => e.textContent));
 console.log('stems:', stems.join(', '));
-const vocalsL = Float32Array.from(await page.evaluate(() => Array.from(globalThis.__stemsplit.player.channelData('vocals')[0])));
+const vocalsL = Float32Array.from(await page.evaluate(() => Array.from(globalThis.__stemsplit.player.channelData('vocals').left)));
 const ref = decodeWav24or16(readFileSync(serverVocals));
 console.log(`parity browser-WASM vs server-CPU (vocals L): SNR ${snr(ref, vocalsL).toFixed(1)} dB over ${ref.length} frames`);
 

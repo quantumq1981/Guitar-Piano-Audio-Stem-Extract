@@ -1,4 +1,4 @@
-import type { Plan, ScopeOption, SeparationScope } from '@stemsplit/core';
+import type { Plan, ScopeChoice, SeparationScope } from '@stemsplit/core';
 import { formatClock, formatEta } from '@stemsplit/core';
 import { Icon, Notice, StemChips, mb } from './ui.tsx';
 
@@ -13,7 +13,7 @@ export function ChooseStems(p: {
   fileName: string;
   fileBytes: number;
   durationSec: number | null;
-  options: readonly ScopeOption[];
+  options: readonly ScopeChoice[];
   scope: SeparationScope;
   onScope: (scope: SeparationScope) => void;
   plan: Plan;
@@ -56,6 +56,8 @@ export function ChooseStems(p: {
             <input type="radio" name="scope" value={o.scope} checked={o.scope === p.scope} onChange={() => p.onScope(o.scope)} className="visually-hidden" />
             <span className="choice__head">
               <span className="choice__title">{o.title}</span>
+              {/* Fewer stems buy space and nothing else, so the space is the choice. */}
+              {o.storageBytes !== null && <span className="choice__cost">{mb(o.storageBytes)}</span>}
               <span className="radio" aria-hidden="true" />
             </span>
             <span className="choice__summary">{o.summary}</span>

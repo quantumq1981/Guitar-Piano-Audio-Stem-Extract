@@ -3,8 +3,8 @@
  * stems loaded into the player. UI components only render this state.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CapabilitySnapshot, CreateJobRequest, JobRecord, JobWarning, RouteDecision, SeparationScope, StemName, UserPreference } from '@stemsplit/core';
-import { BUSY_FLOW_PHASES, PRIMARY_SEPARATION_MODEL, SCOPE_OUTPUTS, decideRoute, deviceOutputs, deviceThreads, estimateDeviceSeconds, partsFor, planFor, requireIO, usableScope } from '@stemsplit/core';
+import type { CapabilitySnapshot, CreateJobRequest, JobRecord, JobWarning, PlanInput, RouteDecision, SeparationScope, StemName, UserPreference } from '@stemsplit/core';
+import { BUSY_FLOW_PHASES, PRIMARY_SEPARATION_MODEL, SCOPE_OUTPUTS, decideRoute, deviceOutputs, deviceThreads, estimateDeviceSeconds, partsFor, planFor, requireIO, scopeChoices, usableScope } from '@stemsplit/core';
 import { ServerClient } from './api/server-client.ts';
 import { decodeForModel, probeDuration } from './audio/decode.ts';
 import { StemPlayer } from './audio/stem-player.ts';
@@ -137,7 +137,8 @@ export function useSeparation() {
   const io = requireIO(PRIMARY_SEPARATION_MODEL);
   const estimateSec =
     decision?.target === 'device' && caps && duration !== null ? estimateDeviceSeconds(duration, decision.threads, caps.formFactor, io.segmentFrames, io.sampleRate) : null;
-  const plan = planFor({
+  // One input for both: the plan for the chosen scope, and what each scope would cost.
+  const planInput: PlanInput = {
     decision,
     scope,
     serverConfigured: client !== null,
@@ -146,7 +147,9 @@ export function useSeparation() {
     formFactor: caps?.formFactor ?? null,
     modelCached: caps?.modelCached ?? false,
     model: PRIMARY_SEPARATION_MODEL,
-  });
+  };
+  const plan = planFor(planInput);
+  const choices = scopeChoices(planInput);
   const totalParts = partsFor(duration, PRIMARY_SEPARATION_MODEL);
 
   const freshPlayer = async (): Promise<StemPlayer> => {
@@ -331,6 +334,7 @@ export function useSeparation() {
     serverConfigured: client !== null,
     estimateSec,
     plan,
+    scopeChoices: choices,
     totalParts,
     stored,
     scanning,

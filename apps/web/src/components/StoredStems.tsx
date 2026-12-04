@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PeakEnvelope, StemName } from '@stemsplit/core';
 import { STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import { downloadBlob, shareFiles } from '../audio/export.ts';
+import type { StemChannelState } from '../audio/mix-logic.ts';
+import { sliderToGain } from '../audio/mix-logic.ts';
+import { useDiskMixer } from '../audio/use-disk-mixer.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
@@ -12,8 +15,12 @@ const WAVE_BINS = 160;
 const base = (name: string) => name.replace(/\.[^.]+$/, '');
 
 /**
- * Stems stored on this device (disk path). One stem plays at a time, straight from device storage: a stem File is
- * disk-backed, so playing or saving it never decodes six stems into memory (a phone cannot hold them).
+ * Stems stored on this device (disk path), never decoded into memory: a phone cannot hold six stems (~508 MB [E]).
+ *
+ * Preferred mode is the synced mixer (`useDiskMixer`): every stem streams off disk through a shared ring and is
+ * mixed on the audio thread, so they play together on one clock with live faders for ~5 MB. Where that cannot run
+ * — no shared memory, no AudioWorklet, or a device that will not run audio at the stems' sample rate — it falls
+ * back to the original one-stem-at-a-time `<audio>` path and says why.
  */
 export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack }: {
   stored: StoredDeviceRun | null;
@@ -33,6 +40,24 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState({ position: 0, duration: 0 });
   const [waves, setWaves] = useState<Record<string, Float32Array> | null>(null);
+  const [channels, setChannels] = useState<Record<string, StemChannelState & { slider: number }>>({});
+
+  // Identity-stable so the mixer is built once per stored run, not every render.
+  const sources = useMemo(
+    () => (complete ? complete.stems.map((s) => ({ stem: s.stem, file: s.file })) : null),
+    [complete],
+  );
+  const { state: mixer, clock } = useDiskMixer(sources);
+  const synced = mixer.kind === 'ready';
+
+  useEffect(() => {
+    if (!complete) return;
+    setChannels(Object.fromEntries(complete.stems.map((s) => [s.stem, { muted: false, soloed: false, gain: 1, slider: 0.75 }])));
+  }, [complete]);
+
+  useEffect(() => {
+    if (mixer.kind === 'ready') mixer.player.applyMix(channels);
+  }, [channels, mixer]);
 
   useEffect(() => () => audio.current?.pause(), []);
 
@@ -106,37 +131,106 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
       <h1 className="visually-hidden">Stems on this device</h1>
       {clipped.length > 0 && <Notice tone="warn">Some stems are louder than full scale and may clip: {clipped.join(', ')}.</Notice>}
 
-      <audio
-        ref={audio}
-        preload="none"
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
-        onTimeUpdate={(e) => setTime({ position: e.currentTarget.currentTime, duration: e.currentTarget.duration || 0 })}
-        onLoadedMetadata={(e) => setTime((t) => ({ ...t, duration: e.currentTarget.duration || 0 }))}
-      />
+      {mixer.kind === 'blocked' && mixer.reason !== 'no-stems' && <Notice tone="info">{mixer.message}</Notice>}
+      {synced && clock.underrunFrames > 0 && (
+        <Notice tone="warn">
+          Audio dropped {(clock.underrunFrames / (mixer.kind === 'ready' ? mixer.player.sampleRate : 44_100)).toFixed(2)} s while reading from
+          storage. The stems are intact — only playback stuttered.
+        </Notice>
+      )}
+
+      {synced ? (
+        <div className="transport card">
+          <button
+            type="button"
+            className="transport__play"
+            aria-label={clock.playing ? 'Pause' : 'Play all stems'}
+            onClick={() => {
+              if (mixer.kind !== 'ready') return;
+              if (clock.playing) mixer.player.pause();
+              else void mixer.player.play();
+            }}
+          >
+            <Icon name={clock.playing ? 'pause' : 'play'} size={22} />
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={clock.duration || 1}
+            step={0.1}
+            value={Math.min(clock.position, clock.duration || 1)}
+            aria-label="Position"
+            onChange={(e) => {
+              if (mixer.kind === 'ready') mixer.player.seek(Number(e.target.value));
+            }}
+          />
+          <span className="time">
+            {formatClock(clock.position)} / {formatClock(clock.duration)}
+          </span>
+        </div>
+      ) : (
+        <audio
+          ref={audio}
+          preload="none"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
+          onTimeUpdate={(e) => setTime({ position: e.currentTarget.currentTime, duration: e.currentTarget.duration || 0 })}
+          onLoadedMetadata={(e) => setTime((t) => ({ ...t, duration: e.currentTarget.duration || 0 }))}
+        />
+      )}
 
       <ul className="stem-list">
         {urls.map(({ stem, file, url }) => {
           const on = active === stem;
           const color = STEM_COLORS[stem];
+          const ch = channels[stem];
+          // Synced mode drives the waveform from the shared clock, so every row
+          // shows the same playhead; the fallback only knows the active stem.
+          const progress = synced
+            ? clock.duration > 0
+              ? clock.position / clock.duration
+              : 0
+            : on && time.duration > 0
+              ? time.position / time.duration
+              : null;
           return (
-            <li key={stem} className={on ? 'stem-row stem-row--on' : 'stem-row'} style={on ? { borderColor: color } : undefined}>
-              <button
-                type="button"
-                className="stem-row__play"
-                style={on && playing ? { background: color, color: '#111317' } : undefined}
-                aria-label={`${on && playing ? 'Pause' : 'Play'} ${STEM_LABELS[stem]}`}
-                onClick={() => toggle(stem, url)}
-              >
-                <Icon name={on && playing ? 'pause' : 'play'} size={18} />
-              </button>
+            <li
+              key={stem}
+              className={synced ? 'stem-row channel' : on ? 'stem-row stem-row--on' : 'stem-row'}
+              style={!synced && on ? { borderColor: color } : undefined}
+            >
+              {!synced && (
+                <button
+                  type="button"
+                  className="stem-row__play"
+                  style={on && playing ? { background: color, color: '#111317' } : undefined}
+                  aria-label={`${on && playing ? 'Pause' : 'Play'} ${STEM_LABELS[stem]}`}
+                  onClick={() => toggle(stem, url)}
+                >
+                  <Icon name={on && playing ? 'pause' : 'play'} size={18} />
+                </button>
+              )}
               <div className="stem-row__main">
                 <span className="stem-row__name">
                   <span className="dot" style={{ background: color }} aria-hidden="true" />
                   {STEM_LABELS[stem]}
                 </span>
-                {on ? (
+                {synced && ch ? (
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={ch.slider}
+                    style={{ accentColor: color }}
+                    aria-label={`${STEM_LABELS[stem]} level`}
+                    onChange={(e) => {
+                      const slider = Number(e.target.value);
+                      setChannels((c) => ({ ...c, [stem]: { ...c[stem]!, slider, gain: sliderToGain(slider) } }));
+                    }}
+                  />
+                ) : on ? (
                   <div className="stem-row__seek">
                     <input
                       type="range"
@@ -157,14 +251,32 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
                 )}
                 <div className={waves?.[stem] ? 'stem-row__wave' : 'stem-row__wave stem-row__wave--loading'}>
                   {waves?.[stem] && (
-                    <Waveform
-                      bins={waves[stem]!}
-                      color={color}
-                      {...(on ? { progress: time.duration > 0 ? time.position / time.duration : 0 } : {})}
-                    />
+                    <Waveform bins={waves[stem]!} color={color} {...(progress === null ? {} : { progress })} />
                   )}
                 </div>
               </div>
+              {synced && ch && (
+                <>
+                  <button
+                    type="button"
+                    className={ch.soloed ? 'toggle toggle--on' : 'toggle'}
+                    aria-pressed={ch.soloed}
+                    aria-label={`Solo ${STEM_LABELS[stem]}`}
+                    onClick={() => setChannels((c) => ({ ...c, [stem]: { ...c[stem]!, soloed: !c[stem]!.soloed } }))}
+                  >
+                    Solo
+                  </button>
+                  <button
+                    type="button"
+                    className={ch.muted ? 'toggle toggle--on' : 'toggle'}
+                    aria-pressed={ch.muted}
+                    aria-label={`Mute ${STEM_LABELS[stem]}`}
+                    onClick={() => setChannels((c) => ({ ...c, [stem]: { ...c[stem]!, muted: !c[stem]!.muted } }))}
+                  >
+                    Mute
+                  </button>
+                </>
+              )}
               <button type="button" className="icon-button icon-button--outline" aria-label={`Save ${STEM_LABELS[stem]}`} onClick={() => void saveOne(stem, file, url)}>
                 <Icon name="save" size={18} />
               </button>

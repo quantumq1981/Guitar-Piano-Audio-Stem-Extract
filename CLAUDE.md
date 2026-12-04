@@ -127,7 +127,10 @@ two were refused on measurements that are written up in that doc's last section.
   were trained at 1e-5. Per-chunk beats whole-track by 18.6 dB on the quietest chunk and stays
   scale-invariant at ×1e-3 where whole-track collapses to −15.3 dB. The overlap-add cross-fade was
   measured, not assumed: consecutive chunks agree in their shared region identically. `run.json` is
-  **version 2**; a stored v1 run reads `unusable` rather than resuming into a mixed convention.
+  **version 2**, which binds RESUMING only: a stored v1 run reads `unusable` rather than resuming into
+  a mixed convention, while a run an older version **finished** still opens and plays
+  (`parseStoredManifest`) — it does no more inference, and refusing it would leave intact stems
+  reachable by nothing but the Delete button.
 - **FFmpeg capability probe** (`encodableFormats` in `ffmpeg.ts`, wired into `POST /v1/jobs` as
   `422 unsupported_format`). Encoding is the last stage, so a host without `libmp3lame` used to fail a
   job after the whole separation ran. It **dry-runs** each format (real filter, codec args, muxer,

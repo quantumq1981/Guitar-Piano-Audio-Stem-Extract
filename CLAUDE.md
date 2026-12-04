@@ -104,10 +104,19 @@
 - Waveforms are live in `StemMixer` (in-memory sources) and `StoredStems` (OPFS), 160 bins, with the played part
   drawn solid and the rest dimmed. `Waveform` in `components/ui.tsx` is decorative and `aria-hidden`.
 - Shipped as PR #29 (code); the review notes below went in separately as PR #28.
-- 226 tests pass (was 194), typecheck and `build:web` clean. Visual check: rendered the real component against
+- Codex review of #29 caught the mixdown WAV header taking `context.sampleRate`; tracing it found the same root
+  cause already shipped in `stemToWavBlob` (hard-coded `MODEL_SAMPLE_RATE`), with the opposite sign. Both fixed in
+  f2b936a by making the AudioBuffer's own rate the single source — see the sample-rate invariant above.
+- 232 tests pass (was 194), typecheck and `build:web` clean. Visual check: rendered the real component against
   synthetic stems at very different levels and screenshotted it in Chromium.
 - Not done, by choice: ONNX provenance metadata (breaks every sha256 pin) and the pre-inference normalisation
   measurement (needs the 143 MB artifact fetched and a `compare-models.ts` run).
+- **Open gap, found while merging #29: no CI runs on an ordinary pull request.** `mobile-graph.yml` and
+  `mobile-model.yml` are the only `pull_request` workflows and both are path-filtered to `scripts/mobile_graph.py`,
+  `scripts/mobile_memory.py`, `scripts/fold_webgpu.py` and their own files; `pages.yml` and `separate.yml` are
+  `push`-to-main only. So a change to `packages/core` (the WAV codec included) can reach main with no automated
+  gate at all — `npm test` / `npm run typecheck` / `build:web` are whatever the author ran locally. A ~15-line
+  `pull_request` workflow would close it.
 
 ## Review (2026-12-04) — external repo `AudioSplitter`/`ComfyAudio` (Aryan Rogye), evaluated for reusable ideas
 Native SwiftUI + Core ML app: UVR-MDX-NET (`[1,4,2560,256]` spectrogram tiles, n_fft 5120 / hop 1024, 2 stems —

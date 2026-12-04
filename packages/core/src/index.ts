@@ -7,6 +7,8 @@ export * from './dsp/spatial-split.ts';
 export * from './dsp/metrics.ts';
 export * from './dsp/envelope.ts';
 export * from './dsp/mixdown.ts';
+export * from './dsp/mix-ring.ts';
+export * from './dsp/mix-quantum.ts';
 export * from './codec/wav.ts';
 export * from './codec/stem-wav-sink.ts';
 export * from './capability/probe.ts';

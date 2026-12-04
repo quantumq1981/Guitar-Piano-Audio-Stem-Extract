@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Nav } from '@stemsplit/core';
 import { REASON_COPY, formatBytes, scopeOption, scopeOptions, screenFor } from '@stemsplit/core';
 import { ChooseStems } from './components/ChooseStems.tsx';
+import { MixerCheck } from './components/MixerCheck.tsx';
 import { GpuDiagnostics } from './components/GpuDiagnostics.tsx';
 import { Home } from './components/Home.tsx';
 import { MobileBenchmark } from './components/MobileBenchmark.tsx';
@@ -179,6 +180,7 @@ export function App() {
             </section>
           )}
           <GpuDiagnostics disabled={busy} />
+          <MixerCheck disabled={busy} />
           <MobileBenchmark disabled={busy} onBusy={setBenchmarkBusy} />
         </div>
       )}

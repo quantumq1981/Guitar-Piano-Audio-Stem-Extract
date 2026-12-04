@@ -5,6 +5,16 @@
  *  - Upload and download URLs are HMAC-signed with an expiry; job ids are 128-bit random.
  *  - Uploads are streamed to disk with a hard byte cap (413 on overflow).
  *  - Stem filenames are matched against an allow-list regex; no path traversal.
+ *  - There is no authentication: the signed URLs and the random job id are what keep one
+ *    caller out of another's job. Job *creation* has nothing to guess, so a write from a
+ *    browser must come from an allowed origin (`crossSiteWrite`). Without that check any web
+ *    page a user visits can queue work on their server: a cross-site `fetch(url, {method:
+ *    'POST', mode: 'no-cors', body})` is a simple request, so it is sent with no preflight to
+ *    refuse, its `text/plain` body parses as JSON here, and the attacker never needs to read
+ *    the reply to have cost the owner a CPU-minute and a job on disk. The browser sets
+ *    `Origin` on every cross-origin unsafe method and a page cannot forge it, which is the
+ *    whole basis of the check. It does nothing about a non-browser client (curl): on a public
+ *    host, put the server behind an authenticating proxy as well.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -26,12 +36,53 @@ export interface HttpOptions {
   /** Base URL embedded in signed links; a function so it can be bound after listen(). */
   readonly publicBaseUrl: string | (() => string);
   readonly signingSecret: string;
-  /** Allowed CORS origin(s); '*' for development. */
+  /**
+   * Origins allowed to call the API from a browser: a comma-separated list, or '*' for any
+   * (development and tests only — it also turns off the cross-site write guard, since with
+   * every origin allowed there is nothing left to refuse).
+   */
   readonly corsOrigin: string;
   readonly log?: (msg: string) => void;
 }
 
 const STEM_FILE_RE = /^[a-z_]+(\.24bit)?\.(wav|flac|mp3)$/;
+const UNSAFE_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** Parses the `corsOrigin` option. `null` means every origin is allowed. */
+export function parseAllowedOrigins(spec: string): ReadonlySet<string> | null {
+  if (spec.trim() === '*') return null;
+  return new Set(
+    spec
+      .split(',')
+      .map((o) => o.trim().replace(/\/$/, ''))
+      .filter((o) => o.length > 0),
+  );
+}
+
+/**
+ * The value to echo in `access-control-allow-origin`, or null to send none.
+ *
+ * A request with no `Origin` is not from a browser's cross-origin path and needs no header.
+ */
+export function corsEchoFor(allowed: ReadonlySet<string> | null, origin: string | undefined): string | null {
+  if (allowed === null) return '*';
+  if (origin === undefined) return null;
+  return allowed.has(origin.replace(/\/$/, '')) ? origin : null;
+}
+
+/**
+ * Whether this request is a browser write from an origin that is not allowed.
+ *
+ * Only `Origin` is consulted, because only `Origin` is both always present on a cross-origin
+ * unsafe method and impossible for the page to set. `Sec-Fetch-Site: cross-site` cannot be
+ * the test the way it is for a localhost-only app: our own PWA is served from GitHub Pages and
+ * the server from another host, so every legitimate call from it IS cross-site.
+ */
+export function crossSiteWrite(allowed: ReadonlySet<string> | null, method: string | undefined, origin: string | undefined): boolean {
+  if (allowed === null || origin === undefined) return false;
+  if (!UNSAFE_METHODS.has((method ?? '').toUpperCase())) return false;
+  return !allowed.has(origin.replace(/\/$/, ''));
+}
 const MIME: Readonly<Record<string, string>> = { wav: 'audio/wav', flac: 'audio/flac', mp3: 'audio/mpeg' };
 
 export function sign(secret: string, resource: string, expiresAtMs: number): string {
@@ -87,8 +138,14 @@ export function createApiServer(opts: HttpOptions): Server {
   const primarySha = primary.sha256;
   const baseUrl = typeof publicBaseUrl === 'function' ? publicBaseUrl : () => publicBaseUrl;
 
+  const allowedOrigins = parseAllowedOrigins(opts.corsOrigin);
+
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    res.setHeader('access-control-allow-origin', opts.corsOrigin);
+    const echo = corsEchoFor(allowedOrigins, req.headers.origin);
+    // Vary even when nothing is echoed: the answer depends on Origin either way, and a cache
+    // that misses this would hand one origin's permission to another.
+    res.setHeader('vary', 'Origin');
+    if (echo !== null) res.setHeader('access-control-allow-origin', echo);
     res.setHeader('access-control-allow-methods', 'GET,POST,PUT,DELETE,OPTIONS');
     res.setHeader('access-control-allow-headers', 'content-type');
     res.setHeader('access-control-max-age', '600');
@@ -97,6 +154,9 @@ export function createApiServer(opts: HttpOptions): Server {
     if (req.method === 'OPTIONS') {
       res.writeHead(204).end();
       return;
+    }
+    if (crossSiteWrite(allowedOrigins, req.method, req.headers.origin)) {
+      throw new HttpError(403, 'origin_not_allowed', 'This origin may not write to this server.');
     }
     const url = new URL(req.url ?? '/', 'http://localhost');
     const parts = url.pathname.split('/').filter(Boolean);

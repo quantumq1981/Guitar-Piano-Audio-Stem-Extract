@@ -39,6 +39,16 @@ const RING_SECONDS = 2;
  */
 const PREROLL_SECONDS = 0.05;
 const CHANNELS = 2;
+/**
+ * How long `play()` waits for the audio hardware before returning anyway.
+ *
+ * `resume()` does NOT reject when the browser will not let the page start
+ * audio: the spec appends its promise to the context's pending resume promises
+ * and leaves it unsettled until playback becomes allowed, which may be never.
+ * Awaiting that unbounded hangs the caller and whatever cleanup the caller
+ * owns. Callers read `context.state` afterwards to see what happened.
+ */
+const RESUME_TIMEOUT_MS = 2_000;
 
 export type DiskMixerBlocker = 'no-shared-memory' | 'no-worklet' | 'no-stems' | 'mixed-rates' | 'context-rate' | 'unreadable';
 
@@ -228,8 +238,29 @@ export class DiskStemPlayer {
   async play(): Promise<void> {
     if (this.#closed) return;
     if (this.ended) this.seek(0);
-    await this.#ctx.resume();
-    this.#ring.playing = true;
+    await this.#resumeBounded();
+    // Only claim to be playing once audio has actually started. A browser that
+    // refused would otherwise leave a running transport over silence; the next
+    // tap is a fresh user gesture and is normally allowed.
+    if (this.#ctx.state === 'running') this.#ring.playing = true;
+  }
+
+  /** Resumes the context, giving up after `RESUME_TIMEOUT_MS` rather than hanging. */
+  async #resumeBounded(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A context that will not start says so through `context.state`; the
+    // abandoned promise must not surface later as an unhandled rejection.
+    const resumed = this.#ctx.resume().catch(() => undefined);
+    try {
+      await Promise.race([
+        resumed,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, RESUME_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   pause(): void {

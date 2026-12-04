@@ -149,6 +149,13 @@
   end, **0 dropouts**, context 44 100 Hz. iOS did NOT block audio starting from the tap despite the awaits between
   the tap and `ctx.resume()`, which was the open iOS risk. Not yet measured on physical iPhone hardware: the
   simulator is real iOS WebKit but Mac CPU, memory and audio stack.
+- **`AudioContext.resume()` does not reject when the browser will not let audio start**: the spec appends its promise
+  to the context's pending resume promises and leaves it unsettled, possibly for ever. `play()` therefore bounds the
+  wait (`RESUME_TIMEOUT_MS`) and only sets `playing` once `context.state === 'running'`; an unbounded await hangs the
+  caller AND skips whatever cleanup it owns. **Part D** of the E2E pins this by injecting both halves of the real
+  condition (suspended context + never-settling promise), since no browser flag reaches that state headless. It must
+  navigate to a DIFFERENT URL, not just another hash: a same-document navigation does not re-run an init script, so
+  the part would silently re-measure a working device and pass. (Found by Codex review of PR #32.)
 - Run it with: `npm run build:web`, `npx vite preview --port 4173` in `apps/web` (preview sets COOP/COEP, so the page
   is cross-origin isolated), then `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/disk-mixer.mjs http://localhost:4173`.
 - 274 tests pass (was 232), typecheck and `build:web` clean.

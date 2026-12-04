@@ -24,7 +24,7 @@ The transition table is enforced by `transition()` in `packages/core/src/jobs/st
 |---|---|---|---|
 | `GET /v1/models` | — | `200 ModelManifest` (primary artifact + registry) | — |
 | `GET /v1/health` | — | `200 {ok, queueDepth}` | — |
-| `POST /v1/jobs` | `CreateJobRequest` JSON | `201 CreateJobResponse`; `200` on idempotent replay | `422 invalid_request`, `409 model_mismatch` |
+| `POST /v1/jobs` | `CreateJobRequest` JSON | `201 CreateJobResponse`; `200` on idempotent replay | `422 invalid_request`, `422 unsupported_format`, `409 model_mismatch` |
 | `PUT <upload.url>` | raw audio bytes (signed URL, 1 h expiry) | `202 JobRecord` (queued) | `403 bad_signature`, `409 already_uploaded`, `413 input_too_large`, `400 empty_upload` |
 | `GET /v1/jobs/:id?since=<revision>` | long-poll up to 25 s; returns immediately if the revision advanced or the job is terminal | `200 JobRecord` | `404 job_not_found` |
 | `GET <stem.url>` | signed URL, 7-day expiry | `200 audio/*` with `Cross-Origin-Resource-Policy: cross-origin` | `403`, `404`, `409 not_ready` |
@@ -43,6 +43,16 @@ Every error body has the shape `{ "error": { "code": string, "message": string }
   "idempotencyKey": "[A-Za-z0-9_-]{8,128}"
 }
 ```
+
+### `422 unsupported_format`
+
+`options.formats` names a format this host's FFmpeg cannot write. Encoding is the last
+pipeline stage, so without this check a build without `libmp3lame` fails the job *after*
+the separation has run. The server dry-runs each format once at startup — the real filter,
+codec arguments and muxer, not a parse of `-encoders` — and the message names what is
+missing and what to ask for instead. A host whose FFmpeg cannot write even a plain WAV is
+treated as an unknown environment rather than a limited FFmpeg: nothing is refused, and a
+job fails in the pipeline as it did before.
 
 ### Scopes
 

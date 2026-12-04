@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PeakEnvelope, StemName } from '@stemsplit/core';
-import { STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
+import type { PeakEnvelope, StemName, StretchSettings } from '@stemsplit/core';
+import { UNITY_STRETCH, STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
@@ -8,6 +8,7 @@ import { useDiskMixer } from '../audio/use-disk-mixer.ts';
 import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
+import { PracticeControls } from './PracticeControls.tsx';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
 
 /** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
@@ -46,6 +47,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [geometry, setGeometry] = useState<Record<string, { frames: number; sampleRate: number }>>({});
   const [channels, setChannels] = useState<Record<string, StemChannelState & { slider: number }>>({});
   const [saveNote, setSaveNote] = useState<string | null>(null);
+  const [stretch, setStretch] = useState<StretchSettings>(UNITY_STRETCH);
 
   // Identity-stable so the mixer is built once per stored run, not every render.
   const sources = useMemo(
@@ -63,6 +65,11 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   useEffect(() => {
     if (mixer.kind === 'ready') mixer.player.applyMix(channels);
   }, [channels, mixer]);
+
+  // A new player starts at unity; carry the person's choice over to it.
+  useEffect(() => {
+    if (mixer.kind === 'ready') mixer.player.setStretch(stretch);
+  }, [stretch, mixer]);
 
   useEffect(() => () => audio.current?.pause(), []);
 
@@ -202,7 +209,9 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
             {formatClock(clock.position)} / {formatClock(clock.duration)}
           </span>
         </div>
-      ) : (
+      ) : null}
+      {synced && <PracticeControls value={stretch} status={clock.stretchStatus} onChange={setStretch} />}
+      {synced ? null : (
         <audio
           ref={audio}
           preload="none"

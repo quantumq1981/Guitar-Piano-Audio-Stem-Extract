@@ -236,3 +236,16 @@ input[type='range'] { width: 100%; min-height: 28px; accent-color: var(--accent)
   font-size: 0.85rem;
   opacity: 0.75;
 }
+
+/* Tempo and key (from-disk mixer). */
+.practice { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.practice__row { display: grid; grid-template-columns: 56px 1fr auto; align-items: center; gap: 12px; }
+.practice__label { color: var(--muted); font-size: 0.9rem; }
+.practice__value { min-width: 9ch; text-align: right; font-variant-numeric: tabular-nums; }
+.practice__stepper { grid-column: 2 / 4; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.practice__stepper button, .practice__reset { min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: inherit; font-size: 1.1rem; }
+.practice__stepper button:disabled { opacity: 0.4; }
+.practice__stepper .practice__value { text-align: center; flex: 1; }
+.practice__foot { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+.practice__note { color: var(--muted); font-size: 0.85rem; margin: 0; }
+.practice__reset { font-size: 0.9rem; padding: 0 14px; }

@@ -19,8 +19,20 @@
  * 44.1 kHz stem through a 48 kHz context would run it 8.8% fast and sharp.
  * Callers fall back to the one-stem-at-a-time path instead.
  */
-import type { StemName } from '@stemsplit/core';
-import { MixRing, mixRingLayout } from '@stemsplit/core';
+import type { StemName, StretchSettings } from '@stemsplit/core';
+import {
+  MixRing,
+  STRETCH_PARAMS_BYTES,
+  STRETCH_STATUS_FAILED,
+  STRETCH_STATUS_READY,
+  StretchParams,
+  UNITY_STRETCH,
+  mixRingLayout,
+  normaliseStretch,
+  playheadFrame,
+  stretchBusOf,
+  stretchEngaged,
+} from '@stemsplit/core';
 import mixerWorkletUrl from './mixer.worklet.ts?worker&url';
 import type { FeederCommand, FeederEvent } from './disk-feeder.worker.ts';
 import type { StemChannelState } from './mix-logic.ts';
@@ -80,8 +92,16 @@ export class DiskStemPlayer {
   readonly #worker: Worker;
   readonly #ring: MixRing;
   readonly #totalFrames: number;
+  readonly #params: StretchParams;
   /** Frame the current epoch started at: the ring's cursor resets on seek. */
   #baseFrame = 0;
+  /**
+   * The ring epoch the current position belongs to. The feeder bumps the ring's
+   * epoch once per seek, asynchronously; counting seeks here means a report
+   * from the epoch BEFORE a seek is never added to the new base frame.
+   */
+  #epoch: number;
+  #stretch: StretchSettings = UNITY_STRETCH;
   #closed = false;
 
   private constructor(args: {
@@ -92,6 +112,7 @@ export class DiskStemPlayer {
     worker: Worker;
     ring: MixRing;
     totalFrames: number;
+    params: StretchParams;
   }) {
     this.stems = args.stems;
     this.sampleRate = args.sampleRate;
@@ -100,6 +121,8 @@ export class DiskStemPlayer {
     this.#worker = args.worker;
     this.#ring = args.ring;
     this.#totalFrames = args.totalFrames;
+    this.#params = args.params;
+    this.#epoch = args.ring.epoch;
   }
 
   static async create(sources: readonly DiskStemSource[]): Promise<DiskStemPlayer> {
@@ -148,6 +171,9 @@ export class DiskStemPlayer {
     const buffer = new SharedArrayBuffer(layout.totalBytes);
     const ring = new MixRing(buffer, layout);
     ring.gains.fill(1);
+    const stretchBuffer = new SharedArrayBuffer(STRETCH_PARAMS_BYTES);
+    const params = new StretchParams(stretchBuffer);
+    params.set(UNITY_STRETCH);
 
     try {
       await ctx.audioWorklet.addModule(mixerWorkletUrl);
@@ -168,6 +194,8 @@ export class DiskStemPlayer {
         channels: CHANNELS,
         capacityFrames,
         prerollFrames: Math.ceil(PREROLL_SECONDS * sampleRate),
+        stretchBuffer,
+        buses: sources.map((s) => stretchBusOf(s.stem)),
       },
     });
     node.connect(ctx.destination);
@@ -207,6 +235,7 @@ export class DiskStemPlayer {
       worker,
       ring,
       totalFrames,
+      params,
     });
   }
 
@@ -214,8 +243,15 @@ export class DiskStemPlayer {
     return this.#totalFrames / this.sampleRate;
   }
 
+  /**
+   * Song seconds being HEARD, read from the audio thread's report for the
+   * current epoch. With tempo or key changed the stretcher holds ~0.1 s of
+   * audio, so the frames taken out of the ring are not what is playing; the
+   * worklet subtracts that latency (core `heardInputFrames`) and this is the
+   * only place the result is turned into a position.
+   */
   get position(): number {
-    return Math.min(this.#totalFrames, this.#baseFrame + this.#ring.framesRead) / this.sampleRate;
+    return playheadFrame(this.#baseFrame, this.#params.heardFor(this.#epoch), this.#totalFrames) / this.sampleRate;
   }
 
   get playing(): boolean {
@@ -223,7 +259,39 @@ export class DiskStemPlayer {
   }
 
   get ended(): boolean {
-    return this.#baseFrame + this.#ring.framesRead >= this.#totalFrames;
+    if (this.#baseFrame >= this.#totalFrames) return true;
+    return this.#params.heardFor(this.#epoch)?.done ?? false;
+  }
+
+  /** Current tempo and key. */
+  get stretch(): StretchSettings {
+    return this.#stretch;
+  }
+
+  /** 'ready' once the stretcher has loaded; 'failed' if this device would not run it. */
+  get stretchStatus(): 'loading' | 'ready' | 'failed' {
+    const s = this.#params.status;
+    return s === STRETCH_STATUS_READY ? 'ready' : s === STRETCH_STATUS_FAILED ? 'failed' : 'loading';
+  }
+
+  /**
+   * Changes tempo and/or key. Moving between unity and anything else switches
+   * the audio thread between its two paths, which is done as a seek to the
+   * current position (a new epoch, ~50-150 ms of refill) so the playhead never
+   * jumps by the stretcher's latency. Changes while already stretching are live.
+   */
+  setStretch(settings: StretchSettings): void {
+    if (this.#closed) return;
+    const next = normaliseStretch(settings);
+    const wasEngaged = stretchEngaged(this.#stretch);
+    const engaged = stretchEngaged(next) && this.stretchStatus !== 'failed';
+    this.#stretch = engaged ? next : UNITY_STRETCH;
+    this.#params.set(this.#stretch);
+    if (engaged !== wasEngaged) {
+      const at = this.position;
+      this.#params.engaged = engaged;
+      this.seek(at);
+    }
   }
 
   /** Frames the audio thread asked for and did not get. 0 is a clean run. */
@@ -280,6 +348,8 @@ export class DiskStemPlayer {
     this.#ring.playing = false;
     const frame = Math.max(0, Math.min(this.#totalFrames, Math.round(seconds * this.sampleRate)));
     this.#baseFrame = frame;
+    // The feeder resets the ring exactly once per seek command.
+    this.#epoch += 1;
     const command: FeederCommand = { type: 'seek', frame };
     this.#worker.postMessage(command);
     if (wasPlaying) this.#ring.playing = true;

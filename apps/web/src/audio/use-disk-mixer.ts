@@ -21,6 +21,7 @@ export interface DiskMixerClock {
   readonly duration: number;
   readonly playing: boolean;
   readonly underrunFrames: number;
+  readonly stretchStatus: 'loading' | 'ready' | 'failed';
 }
 
 /** Plain-language reason, for a UI that must not show error codes. */
@@ -46,7 +47,7 @@ export function useDiskMixer(sources: readonly DiskStemSource[] | null): {
   clock: DiskMixerClock;
 } {
   const [state, setState] = useState<DiskMixerState>({ kind: 'idle' });
-  const [clock, setClock] = useState<DiskMixerClock>({ position: 0, duration: 0, playing: false, underrunFrames: 0 });
+  const [clock, setClock] = useState<DiskMixerClock>({ position: 0, duration: 0, playing: false, underrunFrames: 0, stretchStatus: 'loading' });
 
   useEffect(() => {
     if (!sources || sources.length === 0) {
@@ -73,7 +74,7 @@ export function useDiskMixer(sources: readonly DiskStemSource[] | null): {
           return;
         }
         setState({ kind: 'ready', player });
-        setClock({ position: 0, duration: player.duration, playing: false, underrunFrames: 0 });
+        setClock({ position: 0, duration: player.duration, playing: false, underrunFrames: 0, stretchStatus: player.stretchStatus });
       } catch (error) {
         if (!live) return;
         const reason: DiskMixerBlocker = error instanceof DiskMixerUnavailable ? error.reason : 'unreadable';
@@ -96,6 +97,7 @@ export function useDiskMixer(sources: readonly DiskStemSource[] | null): {
         duration: player.duration,
         playing: player.playing,
         underrunFrames: player.underrunFrames,
+        stretchStatus: player.stretchStatus,
       });
     }, 200);
     return () => clearInterval(id);

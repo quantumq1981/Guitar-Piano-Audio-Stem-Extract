@@ -30,6 +30,11 @@
   `packages/server` and `scripts/ci` too, unlike `pages.yml`'s subset) and `npm run build:web` with the production
   `VITE_BASE`. No path filter but `inbox/**`, and no model artifact is fetched, so it finishes in a couple of
   minutes. Model parity stays in `mobile-graph.yml`, which is slow by nature.
+- The workflow installs **ffmpeg** before the tests: `packages/server/test/api.test.ts` drives the real FFmpeg
+  adapter end to end, and `ubuntu-latest` (24.04) ships neither `ffmpeg` nor `ffprobe`, so without it that one test
+  fails with `ffprobe failed to start: spawn ffprobe ENOENT`. Reproduce locally with
+  `PATH=$(dirname $(readlink -f $(command -v node))) node ./node_modules/.bin/vitest run packages/server/test/api.test.ts`.
+  This is also why `pages.yml`'s test step covers core + web only.
 - Phone-only, free (primary): `.github/workflows/separate.yml` — push audio to `inbox/` (or workflow_dispatch with a path) → matrix job per file
   (`scripts/ci/pick-audio.mjs`, unit-tested) → `cli.ts separate --no-limit` → artifact `stems - <name>` (7 days). Pages workflow ignores `inbox/**`.
 - GitHub Pages: `.github/workflows/pages.yml` (Source must be "GitHub Actions"). Build env `VITE_BASE=/<repo>/`, optional repo variable `VITE_API_BASE` (https).

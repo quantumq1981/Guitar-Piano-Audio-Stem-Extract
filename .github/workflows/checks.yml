@@ -49,6 +49,16 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # packages/server's end-to-end API test drives the real FFmpeg adapter
+      # (ffprobe, then ffmpeg) against an uploaded WAV, and ubuntu-latest no
+      # longer ships either binary: without this the test fails with
+      # "ffprobe failed to start: spawn ffprobe ENOENT". ffmpeg is the server's
+      # documented runtime dependency (deploy/oracle/setup.sh installs it), so
+      # the suite gets the real thing rather than mocking the adapter away.
+      # This is also why pages.yml's test step covers core + web only.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       # The whole suite, which is broader than the subset pages.yml runs: this
       # also covers packages/server and the scripts/ci helpers.
       - name: Headless tests

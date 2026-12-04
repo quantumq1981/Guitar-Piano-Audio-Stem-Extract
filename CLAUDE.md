@@ -159,6 +159,8 @@
 - Run it with: `npm run build:web`, `npx vite preview --port 4173` in `apps/web` (preview sets COOP/COEP, so the page
   is cross-origin isolated), then `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/disk-mixer.mjs http://localhost:4173`.
 - 274 tests pass (was 232), typecheck and `build:web` clean.
+- Shipped as PR #32 (the CI workflow and the mixer together: this branch is the only one this session may push,
+  so the mixer landed in the pull request already open for `checks.yml`).
 - Still open from the review: the pre-inference peak-normalisation measurement (needs the 143 MB artifact).
 
 ## Status (2026-12-04) — waveforms and mixdown export

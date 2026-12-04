@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PeakEnvelope, StemName } from '@stemsplit/core';
-import { STEM_LABELS, memorySource, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
+import { EXPORT_LEVEL_OPTIONS, STEM_LABELS, exportLevelById, exportLevelResult, memorySource, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import type { StemPlayer } from '../audio/stem-player.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
 import { downloadBlob, shareFiles, stemFilename, stemToWavBlob } from '../audio/export.ts';
 import { buildMixdown, mixdownFilename } from '../audio/mixdown-file.ts';
+import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import { Icon, Notice, STEM_COLORS, Waveform } from './ui.tsx';
 
 /** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
@@ -24,6 +25,10 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
   const [waves, setWaves] = useState<Record<string, Float32Array> | null>(null);
   const [saving, setSaving] = useState(false);
   const [mixNote, setMixNote] = useState<string | null>(null);
+  const [noteTone, setNoteTone] = useState<'info' | 'warn'>('warn');
+  // Default 'as-is': the untouched sum of the stems is what this app has always
+  // saved, and changing that default silently would change everyone's files.
+  const [levelId, setLevelId] = useState<string>(EXPORT_LEVEL_OPTIONS[0]!.id);
 
   useEffect(() => player.applyMix(channels), [channels, player]);
   useEffect(() => {
@@ -74,18 +79,66 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
     downloadBlob(blob, name);
   };
 
+  /**
+   * Writes a REAPER project next to the stems the per-row save buttons produce.
+   *
+   * It references `stemFilename(...)` — the same call those buttons use — so the
+   * names cannot drift apart, and carries each fader, mute and solo so the project
+   * opens sounding like what is on screen. The rate is each buffer's own, never the
+   * context's (see `StemPlayer.channelData`).
+   */
+  const exportProject = () => {
+    const project = buildProjectFile(
+      stems.flatMap((stem) => {
+        const data = player.channelData(stem);
+        if (!data) return [];
+        const state = channels[stem];
+        return [{
+          stem,
+          filename: stemFilename(baseName, stem, 24),
+          frames: data.left.length,
+          sampleRate: data.sampleRate,
+          ...(state === undefined ? {} : { state }),
+        }];
+      }),
+      baseName,
+    );
+    if (!project) {
+      setNoteTone('warn');
+      setMixNote('Nothing to put in a project yet.');
+      return;
+    }
+    setNoteTone('info');
+    setMixNote(`Saved a ${project.tracks}-track REAPER project. ${PROJECT_FILE_HINT}`);
+    downloadBlob(project.blob, project.filename);
+  };
+
   const exportMix = async () => {
+    const level = exportLevelById(levelId);
     setSaving(true);
     setMixNote(null);
     try {
-      const mix = await buildMixdown(sources, channels);
+      // No target at all for 'as-is', so that path is byte-for-byte what it was:
+      // one pass, no measurement, samples untouched.
+      const target = level.targetLufs === null && !level.applyCeiling ? undefined : { targetLufs: level.targetLufs };
+      const mix = await buildMixdown(sources, channels, 24, target);
       if (!mix) {
+        setNoteTone('warn');
         setMixNote('Nothing to save — every stem is muted.');
         return;
       }
       const name = mixdownFilename(baseName, 24);
-      // Over full scale the 24-bit encoding clamps; say so rather than hand back a file that crackles.
-      if (mix.peak > 1) setMixNote(`Saved, but the mix peaks at ${(20 * Math.log10(mix.peak)).toFixed(1)} dB over full scale and is clipped. Pull the faders down and save again for a clean file.`);
+      if (mix.plan) {
+        setNoteTone(mix.plan.shortfallLu > 0.5 ? 'warn' : 'info');
+        setMixNote(exportLevelResult({ ...mix.plan, targetLufs: level.targetLufs }));
+      } else if (mix.peak > 1) {
+        // Over full scale the 24-bit encoding clamps; say so rather than hand back a file that crackles.
+        setNoteTone('warn');
+        setMixNote(
+          `Saved, but the mix peaks at ${(20 * Math.log10(mix.peak)).toFixed(1)} dB over full scale and is clipped. ` +
+            'Pull the faders down, or pick “Just keep it from clipping” above, and save again for a clean file.',
+        );
+      }
       const file = new File([mix.blob], name, { type: 'audio/wav' });
       if (await shareFiles([file])) return;
       downloadBlob(mix.blob, name);
@@ -147,13 +200,30 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
           );
         })}
       </ul>
+      <div className="mixer__level-row">
+        <label className="mixer__level">
+          <span>Level</span>
+          <select value={levelId} onChange={(e) => setLevelId(e.target.value)} disabled={saving}>
+            {EXPORT_LEVEL_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="mixer__level-detail">{exportLevelById(levelId).detail}</span>
+      </div>
       <div className="mixer__actions">
         <button type="button" className="button button--secondary" disabled={saving} onClick={() => void exportMix()}>
           <Icon name="save" size={18} />
           {saving ? 'Saving the mix…' : 'Save this mix as one file'}
         </button>
+        <button type="button" className="button button--secondary" onClick={exportProject}>
+          <Icon name="save" size={18} />
+          Save a REAPER project
+        </button>
       </div>
-      {mixNote && <Notice tone="warn">{mixNote}</Notice>}
+      {mixNote && <Notice tone={noteTone}>{mixNote}</Notice>}
     </section>
   );
 }

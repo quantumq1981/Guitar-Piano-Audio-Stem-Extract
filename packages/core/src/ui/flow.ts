@@ -327,3 +327,96 @@ export function pauseMessage(reason: string | null): string {
   if (/you paused/.test(reason)) return 'You paused it.';
   return `It paused: ${reason}.`;
 }
+
+/**
+ * The export levels a user can pick, in the order they should be offered.
+ *
+ * `null` for `targetLufs` means "do not change the loudness"; `ceiling` false means
+ * "do not touch the samples at all", which is the app's long-standing default and
+ * the only option that can hand back a clipped file. Everything else is a pure
+ * scalar, so the stems still sum to the mix.
+ */
+export interface ExportLevelOption {
+  readonly id: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly targetLufs: number | null;
+  readonly applyCeiling: boolean;
+}
+
+export const EXPORT_LEVEL_OPTIONS: readonly ExportLevelOption[] = [
+  {
+    id: 'as-is',
+    label: 'Leave the levels alone',
+    detail: 'Exactly the mix you set up. It can go over full scale and clip.',
+    targetLufs: null,
+    applyCeiling: false,
+  },
+  {
+    id: 'no-clip',
+    label: 'Just keep it from clipping',
+    detail: 'Turns the whole mix down if it needs it, and nothing else.',
+    targetLufs: null,
+    applyCeiling: true,
+  },
+  {
+    id: 'streaming',
+    label: 'Streaming level (−14 LUFS)',
+    detail: 'About as loud as the same song on Spotify or YouTube.',
+    targetLufs: -14,
+    applyCeiling: true,
+  },
+  {
+    id: 'quiet',
+    label: 'Quieter (−18 LUFS)',
+    detail: 'More headroom. Good if you are going to mix it further.',
+    targetLufs: -18,
+    applyCeiling: true,
+  },
+  {
+    id: 'broadcast',
+    label: 'Broadcast level (−23 LUFS)',
+    detail: 'The EBU R 128 level, for anything going to air.',
+    targetLufs: -23,
+    applyCeiling: true,
+  },
+];
+
+export function exportLevelById(id: string): ExportLevelOption {
+  return EXPORT_LEVEL_OPTIONS.find((o) => o.id === id) ?? EXPORT_LEVEL_OPTIONS[0]!;
+}
+
+/**
+ * Says in plain words what an export actually came out at.
+ *
+ * The honest cases are the ones that matter. When the peak ceiling binds before the
+ * loudness target, the file is quieter than asked and the user is told by how much
+ * and why, rather than being handed something that silently missed the target —
+ * going louder than that needs a limiter, which would rewrite the audio.
+ */
+export function exportLevelResult(args: {
+  readonly limitedBy: 'none' | 'target' | 'ceiling';
+  readonly achievedLufs: number | null;
+  readonly achievedDbtp: number;
+  readonly shortfallLu: number;
+  readonly targetLufs: number | null;
+}): string {
+  const { limitedBy, achievedLufs, achievedDbtp, shortfallLu, targetLufs } = args;
+  const at = achievedLufs === null ? null : `${achievedLufs.toFixed(1)} LUFS`;
+  const peak = Number.isFinite(achievedDbtp) ? `${achievedDbtp.toFixed(1)} dB true peak` : 'silence';
+
+  if (achievedLufs === null) {
+    if (limitedBy === 'ceiling') return `Turned down to sit at ${peak}. Too quiet to measure a loudness.`;
+    return 'Saved. There was not enough sound in it to measure a loudness.';
+  }
+  if (limitedBy === 'ceiling' && targetLufs !== null) {
+    return (
+      `Saved at ${at} — ${shortfallLu.toFixed(1)} LU under the ${targetLufs} LUFS you asked for, ` +
+      `because going louder would have pushed it past ${peak}. Getting it the rest of the way needs a limiter, ` +
+      'which would change the sound.'
+    );
+  }
+  if (limitedBy === 'ceiling') return `Turned down to ${at}, so it peaks at ${peak} instead of clipping.`;
+  if (limitedBy === 'target') return `Saved at ${at}, peaking at ${peak}.`;
+  return `Saved as it was: ${at}, peaking at ${peak}. Nothing needed changing.`;
+}

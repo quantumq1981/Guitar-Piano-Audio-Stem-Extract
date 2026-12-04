@@ -5,6 +5,7 @@ import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
 import { useDiskMixer } from '../audio/use-disk-mixer.ts';
+import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
@@ -40,7 +41,11 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState({ position: 0, duration: 0 });
   const [waves, setWaves] = useState<Record<string, Float32Array> | null>(null);
+  // Frames and rate per stem, read off each WAV's header while the waveforms are drawn.
+  // The project file needs both and must not guess either; see project-file.ts.
+  const [geometry, setGeometry] = useState<Record<string, { frames: number; sampleRate: number }>>({});
   const [channels, setChannels] = useState<Record<string, StemChannelState & { slider: number }>>({});
+  const [saveNote, setSaveNote] = useState<string | null>(null);
 
   // Identity-stable so the mixer is built once per stored run, not every render.
   const sources = useMemo(
@@ -69,16 +74,20 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
     let live = true;
     void (async () => {
       const envelopes: Record<string, PeakEnvelope> = {};
+      const sizes: Record<string, { frames: number; sampleRate: number }> = {};
       for (const { stem, file } of complete.stems) {
         try {
           const source = await wavFileSource(file);
+          sizes[stem] = { frames: source.totalFrames, sampleRate: source.sampleRate };
           envelopes[stem] = await peakEnvelope(source, WAVE_BINS);
         } catch {
           // A stem we cannot read simply gets no waveform; playing and saving still work.
         }
         if (!live) return;
       }
-      if (live && Object.keys(envelopes).length > 0) setWaves(scaleEnvelopes(envelopes));
+      if (!live) return;
+      if (Object.keys(sizes).length > 0) setGeometry(sizes);
+      if (Object.keys(envelopes).length > 0) setWaves(scaleEnvelopes(envelopes));
     })();
     return () => {
       live = false;
@@ -119,8 +128,33 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
     a.click();
   };
 
+  /**
+   * One gesture, every file: the stems plus a REAPER project that lines them up.
+   *
+   * The project is built from the SAME `File` names that are shared, not from a
+   * second guess at the naming, because it finds the stems by name. It is skipped
+   * (rather than written wrong) when the WAV headers have not been read yet, so a
+   * save during the first second after the screen opens still saves the audio.
+   */
   const saveAll = async () => {
     const files = complete.stems.map((s) => fileFor(s.stem, s.file));
+    const project = buildProjectFile(
+      complete.stems.flatMap((s) => {
+        const size = geometry[s.stem];
+        if (!size) return [];
+        const state = channels[s.stem];
+        return [{
+          stem: s.stem,
+          filename: fileFor(s.stem, s.file).name,
+          frames: size.frames,
+          sampleRate: size.sampleRate,
+          ...(state === undefined ? {} : { state }),
+        }];
+      }),
+      base(complete.sourceName),
+    );
+    if (project) files.push(new File([project.blob], project.filename, { type: 'text/plain' }));
+    setSaveNote(project ? PROJECT_FILE_HINT : null);
     if (await shareFiles(files)) return;
     for (const f of files) downloadBlob(f, f.name);
   };
@@ -287,9 +321,10 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
 
       <div className="grow" />
       <div className="stack">
+        {saveNote && <Notice tone="info">{saveNote}</Notice>}
         <button type="button" className="button button--primary button--wide" onClick={() => void saveAll()}>
           <Icon name="save" />
-          Save all
+          {Object.keys(geometry).length > 0 ? 'Save all · stems + REAPER project' : 'Save all'}
         </button>
         <button type="button" className="button button--text" disabled={busy} onClick={onDelete}>
           Delete from this device · frees {mb(complete.bytes)}

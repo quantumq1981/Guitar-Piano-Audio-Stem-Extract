@@ -204,3 +204,33 @@ input[type='range'] { width: 100%; min-height: 28px; accent-color: var(--accent)
   align-items: center;
   flex-wrap: wrap;
 }
+
+.mixer__level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.mixer__level select {
+  font: inherit;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+  max-width: 100%;
+}
+
+.mixer__level-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mixer__level-detail {
+  margin: 0;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}

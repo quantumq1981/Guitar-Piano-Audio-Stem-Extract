@@ -164,6 +164,11 @@ export class StretchedMix {
       this.#engines[b]!.process(this.#busIn[b]!, adv, this.#busOut[b]!, frames);
     }
     this.#current.set(this.#end);
-    this.#fed += adv;
+    // Song progress is what the ring actually delivered plus the deliberate
+    // drain padding past the epoch's end (adv - want). Silence substituted for
+    // a storage underrun (want - got) is NOT progress: the ring still holds
+    // that audio, so counting it would run the playhead ahead and report the
+    // epoch done before its last frames were heard.
+    this.#fed += got + (adv - want);
   }
 }

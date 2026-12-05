@@ -140,4 +140,28 @@ describe('StretchedMix (real Signalsmith WASM)', () => {
     expect(r.ring.underrunFrames).toBe(0);
     expect(r.heard.at(-1)!).toBeGreaterThanOrEqual(Math.round(0.5 * SR));
   }, 60_000);
+
+  it('does not count a storage underrun as song progress (Codex, PR #38)', async () => {
+    const frames = SR;
+    const layout = mixRingLayout(2, 2, frames + 1);
+    const ring = new MixRing(new ArrayBuffer(layout.totalBytes), layout);
+    ring.gains.fill(1);
+    ring.totalFrames = frames;
+    ring.reset();
+    // Storage stalls after the first 10 000 frames of a 44 100-frame epoch.
+    const supplied = 10_000;
+    const x = new Float32Array(supplied).map((_, n) => 0.25 * Math.sin((2 * Math.PI * 440 * n) / SR));
+    ring.write([[x, x], [x, x]], supplied);
+    const params = new StretchParams(new ArrayBuffer(STRETCH_PARAMS_BYTES));
+    params.set({ rate: 0.75, semitones: 0 });
+    const mix = new StretchedMix({ ring, params, engines: await engines(), buses: [stretchBusOf('piano'), stretchBusOf('drums')], channels: 2, maxQuantum: Q, gainStep: 1, initialGains: ring.gains });
+    mix.startEpoch();
+    const out = [new Float32Array(Q), new Float32Array(Q)];
+    let heard = 0;
+    for (let i = 0; i < 500; i++) heard = mix.render(out, Q, frames);
+    expect(ring.framesRead).toBe(supplied);
+    expect(ring.underrunFrames).toBeGreaterThan(0);
+    expect(heard).toBeLessThanOrEqual(supplied);
+  }, 60_000);
 });
+

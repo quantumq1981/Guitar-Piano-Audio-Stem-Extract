@@ -4,6 +4,7 @@
 - `packages/core` — pure TS, zero runtime deps. Routing (`capability/routing.ts`), memory budgets (`memory/budget.ts`),
   chunked overlap-add engine (`dsp/chunking.ts`, `separation/engine.ts`), WAV codec, FFT + lead/rhythm heuristic,
   API contract + validators (`api/contract.ts`), job state machine, model registry (`models/registry.ts`).
+  Beat grid: `dsp/log-mel.ts` + `dsp/beats.ts`, beat model pin `models/beat-model.ts` (separate from the separation registry).
 - `packages/server` — Tier 1: onnxruntime-node runner, FFmpeg adapters, pipeline, file-backed JobStore, FIFO worker,
   node:http API, CLI (`src/cli.ts`). `scripts/` holds measurement tools (mem-probe, compare-models, segment-consistency).
 - `apps/web` — Tier 2 React PWA: capability probe, inference worker (onnxruntime-web), server client, stem player, SW.
@@ -20,6 +21,11 @@
 - Real separation: `node packages/server/src/cli.ts separate <file> --scope guitar --format wav24`
 - Resume E2E: copy the Stage IV pair into `apps/web/dist/models/`, `vite preview --port 4173`, then
   `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/stage4-resume.mjs http://localhost:4173 <clip.wav> --threads 4`
+- Re-vendor / verify the tempo stretcher: `node scripts/vendor-signalsmith.mjs [--check]` (sha-pinned npm release)
+- Beat model (export + parity + fixtures): `python scripts/beat_this_onnx.py --model small0 --out <file> [--audio <songs>…] [--fixtures packages/core/test/fixtures] [--reference-out <ref.json>]`
+  (pinned versions are in `pages.yml`'s beat step). TS pipeline vs upstream on real songs:
+  `node packages/server/scripts/beats-parity.ts <beat.onnx> <ref.json> <songs>… [--wasm]`. Browser E2E:
+  `scripts/e2e/beat-grid.mjs` (needs `VITE_MODEL_MIRROR=/__models` and the graph at `dist/__models/<sha256>.onnx`)
 - Server-side bench of any ONNX file: `node packages/server/scripts/bench-artifact.ts <model.onnx> <audio> [secs] [threads] [all|disabled]`
 - Browser E2E: build web with `VITE_MODEL_MIRROR=/__models VITE_API_BASE=http://localhost:8787`, hard-link the graph to
   `apps/web/dist/__models/<graph sha256>.onnx` and the data to `apps/web/dist/__models/<data sha256>.onnx.data`,
@@ -99,7 +105,85 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-04, latest) — the review's seven quick wins, worked in order
+## Status (2026-12-05, latest) — beat grid, click and bar loops (review item #9)
+
+The from-disk mixer gains a **Beats** card under the tempo card (`components/BeatControls.tsx`): "Find the beats"
+(explicit, because it downloads 10.5 MB once), then BPM and meter, a click with its own level, and "loop 1/2/4/8 bars
+from here". The grid is stored as `beats.json` beside the stems, so it is found once per song and deleted with them
+(a new run removes the whole directory). **Count-in and beat ticks on the waveform were not built.**
+
+- **Model**: Beat This! `small0` (MIT code and weights), exported by `scripts/beat_this_onnx.py` from a sha256-pinned
+  checkpoint (TorchScript exporter: torch 2.15's dynamo exporter fails on it), opset 17, dynamic time axis. Pinned as
+  `BEAT_MODEL` (`models/beat-model.ts`, 10 499 466 bytes, sha `f51d84d4…d73f0`), byte-deterministic across re-exports
+  here, rebuilt in `pages.yml`. That step is `continue-on-error`: determinism is proven on ONE x86-64 machine only, so a
+  mismatch drops this file (the card then reports the download failure) instead of blocking the whole site. If the first
+  deploy shows that step red, the export is not portable and the file needs another hosting decision (owner's call).
+  small0 over final0 [M]: 10.5 vs 83.1 MB, same median tempo on all eight songs, beat F 0.906–1.000 between them.
+- **Split of work** (the graph is the only part needing a runtime): core `dsp/log-mel.ts` (torchaudio-exact log-mel:
+  Slaney mel, no area norm, `normalized="frame_length"`, reflect centre pad, `log1p(1000x)`; matches torchaudio to
+  3.4e-5 on the fixture) and a streaming 2:1 Kaiser decimator (≥ 90 dB at the new Nyquist; NOT soxr, which is why
+  parity is judged on beat times). Core `dsp/beats.ts`: upstream's chunking (1500 frames, border 6, last chunk pulled
+  back, `keep_first` = earliest chunk wins), minimal postprocessing bit-for-bit (pinned to upstream on the licence-free
+  fixture), `analyseBeats` (stems → mono sum → decimate → model → grid), grid parsing, tempo/meter, loop and click maths.
+- **Parity [M]**: ONNX vs PyTorch logits ≤ 7.5e-5, beat times identical, 8 songs. Whole TS pipeline + onnxruntime-node vs
+  upstream (soxr + torchaudio): beat F ≥ 0.996, downbeat F ≥ 0.9925, same frame counts. The same with the graph in
+  onnxruntime-web WASM (`--wasm`): identical F on every song — the WASM-reduction issue of the separation graph does not
+  bite here — but 18–40 s of model time per song on one thread (vs 2–5 s native); threads unmeasured. Browser (Chromium and WebKit,
+  real worker + cache + sha check) on a synthetic 120 BPM song: 120.00 BPM, 41/41 beats on the grid, 11/11 downbeats.
+- **Tracked on the stems' SUM, not the drums stem** (a deliberate deviation from the review): the model was trained on
+  mixtures, a song without drums would get nothing, and downbeats need harmony — measured in the browser E2E: with
+  accents but one sustained chord, EVERY beat came back as a downbeat; a chord change per bar fixed it (11/11). Not
+  measured on real separated drums stems.
+- **Click**: an extra ring lane (the mixer always allocates stems + 1, 0.7 MB), rendered by the feeder from the beat
+  TIMES (`renderClick`, identical however a range is split), on the unpitched bus so it follows tempo and is never
+  transposed. It drifts with the band because it is the band's beats, not a BPM.
+- **Loop**: not a seek per wrap. A looping epoch is endless (`ENDLESS_EPOCH_FRAMES`) and the feeder maps epoch frames to
+  song frames with `songRunAt` (reads never cross the wrap), so the wrap is sample-accurate and gapless; the playhead
+  maps back with `songFrameAt`. Setting/clearing a loop IS a seek (the ring already holds 2 s of what followed); an
+  epoch that starts past the loop's end plays on (`loopApplies`). Loops start on tracked downbeats; past the last one
+  the final bar length repeats, clamped to the song.
+- **Verified**: 503 tests; `disk-mixer.mjs` Part B now loops 2.0–2.5 s at 1× and 0.75× with the click lane on —
+  position stays inside, 3–4 wraps in 2 s, 0 underrun — Chromium and WebKit; Part A still 145.6/145.9 dB.
+- Also fixed (Codex on PR #38): the stretched path counted underrun silence as song progress (`#fed += adv`), so a
+  storage stall ran the playhead ahead and could end the epoch early. Now `got + (adv - want)`; regression test
+  reproduces the review's 47 977-of-10 000 case.
+
+## Status (2026-12-04) — tempo and key change (review item #8)
+
+The from-disk mixer plays at 50–150 % speed and −12…+12 semitones (`PracticeControls` under the transport in
+`StoredStems`). Speed and key are independent; drums are never transposed.
+
+- **Stretcher**: Signalsmith Stretch 1.3.2 (MIT), vendored from npm by `scripts/vendor-signalsmith.mjs` (tarball and
+  module sha256-pinned; `--check` verifies the committed `apps/web/src/audio/vendor/signalsmith-stretch.js`). Only the
+  emscripten factory is kept: the package's own AudioWorkletNode reads from its own buffers, which would break the
+  ring's single-cursor sample-lock, so the stretcher runs INSIDE `mixer.worklet.ts` through the raw C API
+  (`stretch-engine.ts`). The C API holds ONE global stretcher per module instance: one instance per bus.
+- **Two buses, not six**: stems are faded and summed into a tonal bus and an unpitched bus (drums; the click later),
+  each stretched once (`stretched-mix.ts`, allocation-free, tested headlessly against the real WASM). Consequence: while
+  stretching, a fader answers ~0.1 s late. Per-lane keys (StemDeck's "one input per semitone") were not built.
+- **Latency model [M]**: input frame heard = frames fed − (inputLatency + outputLatency × rate). Both are 2646 frames at
+  44.1 kHz; measured lag within ±15 frames at 0.5–1.5× and −5…+3 st, transposition does not change it (so the two buses
+  stay aligned). This lives in ONE place, core `dsp/stretch.ts`; the worklet publishes the heard frame per epoch in a
+  separate `StretchParams` shared block (MixRing's layout is untouched — Part A of the E2E pins it independently) and
+  the player's `position` reads only that (`playheadFrame`). CPU: 0.3–0.7 % of one core per stereo instance in Node [M].
+- **Invariants**:
+  - Unity (100 %, original key) takes the old worklet path sample for sample (Part A still 145.6/145.9 dB).
+  - Stretch on/off is **latched per epoch**; `setStretch` switches by seeking to the current position. Switching
+    mid-epoch would jump the playhead by the latency. Rate/key changes while already stretching are live.
+  - After a reset the worklet **preruns** `floor(latency / (rate·quantum))` quanta with the output discarded (~0.2 ms),
+    so the first audible quantum plays the seek target instead of 0.1 s of the stretcher filling. The preroll gate
+    therefore waits for latency + one quantum of ring audio when engaged.
+  - Past the epoch's end the stretchers are fed silence so the tail drains; that is not ring underrun.
+  - The player counts seeks to know the epoch its position belongs to: a report from the epoch BEFORE a seek must never
+    be added to the new base frame (the feeder bumps the ring epoch asynchronously).
+  - If the WASM does not instantiate, `stretchStatus` is `failed`, `setStretch` stays at unity and the card says so.
+- **Verified**: core + headless WASM tests (each assertion re-checked by injecting its bug: drums transposed, no prerun,
+  reading past the epoch); `scripts/e2e/disk-mixer.mjs` Part E (built worklet, offline: +3 st → 524.5 Hz for 523.3,
+  drums stay 220 Hz, click at 0.670 s for 0.667, playhead 1.499 s after 2 s at 0.75×, 0 underrun) and new Part B checks
+  (realtime clock 0.499–0.501 s/s at 0.5×, unity switch without a jump, stretched tail ends) — **Chromium and WebKit**.
+  Not yet on a physical phone. In-memory `StemMixer` (server stems, desktop device runs) has no tempo control yet.
+
+## Status (2026-12-04) — the review's seven quick wins, worked in order
 
 All seven "worth doing" items of `docs/REVIEW-STEMDECK-2026-12-04.md` are closed. Five were built,
 two were refused on measurements that are written up in that doc's last section.

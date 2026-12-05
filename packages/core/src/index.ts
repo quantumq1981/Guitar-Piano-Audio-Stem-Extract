@@ -24,3 +24,7 @@ export * from './dsp/loudness.ts';
 export * from './dsp/true-peak.ts';
 export * from './dsp/mix-measure.ts';
 export * from './separation/input-scale.ts';
+export * from './dsp/stretch.ts';
+export * from './dsp/log-mel.ts';
+export * from './dsp/beats.ts';
+export * from './models/beat-model.ts';

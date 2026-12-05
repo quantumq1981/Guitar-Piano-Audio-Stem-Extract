@@ -93,7 +93,32 @@ export async function loadModel(model: ModelArtifact, onProgress: (loaded: numbe
   const files = filesOf(model);
   const total = downloadBytes(model);
   if (files === null || total === null) throw new Error(`Model ${model.id} is not deployable`);
-  const cache = await caches.open(cacheName(model));
+  const out = await loadFiles(cacheName(model), files, total, onProgress);
+  return { graph: out.get('graph')!, data: out.get('data') ?? null };
+}
+
+/** A single pinned graph outside the separation registry (the beat tracker). */
+export interface PinnedGraph {
+  readonly id: string;
+  readonly url: string;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+/** Same cache, same verification as `loadModel`, for one pinned graph file. */
+export async function loadPinnedGraph(model: PinnedGraph, onProgress: (loaded: number, total: number) => void): Promise<Uint8Array> {
+  const file: ModelFile = { role: 'graph', url: model.url, bytes: model.bytes, sha256: model.sha256, mirrorSuffix: '.onnx' };
+  const out = await loadFiles(`models-${model.id}`, [file], model.bytes, onProgress);
+  return out.get('graph')!;
+}
+
+async function loadFiles(
+  name: string,
+  files: readonly ModelFile[],
+  total: number,
+  onProgress: (loaded: number, total: number) => void,
+): Promise<Map<ModelFile['role'], Uint8Array>> {
+  const cache = await caches.open(name);
   const wanted = new Set(files.map(cacheKey));
   // Drop files of older versions of this model id (other sha256s) before downloading new ones.
   for (const req of await cache.keys()) if (!wanted.has(new URL(req.url).pathname)) await cache.delete(req);
@@ -127,5 +152,5 @@ export async function loadModel(model: ModelArtifact, onProgress: (loaded: numbe
     }
     out.set(f.role, buf);
   }
-  return { graph: out.get('graph')!, data: out.get('data') ?? null };
+  return out;
 }

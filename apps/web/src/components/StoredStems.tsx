@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PeakEnvelope, StemName } from '@stemsplit/core';
-import { STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { BeatGrid, LoopSeconds, PeakEnvelope, StemName, StretchSettings } from '@stemsplit/core';
+import { UNITY_STRETCH, STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
@@ -8,6 +8,8 @@ import { useDiskMixer } from '../audio/use-disk-mixer.ts';
 import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
+import { BeatControls } from './BeatControls.tsx';
+import { PracticeControls } from './PracticeControls.tsx';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
 
 /** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
@@ -46,6 +48,8 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [geometry, setGeometry] = useState<Record<string, { frames: number; sampleRate: number }>>({});
   const [channels, setChannels] = useState<Record<string, StemChannelState & { slider: number }>>({});
   const [saveNote, setSaveNote] = useState<string | null>(null);
+  const [stretch, setStretch] = useState<StretchSettings>(UNITY_STRETCH);
+  const [loop, setLoopState] = useState<LoopSeconds | null>(null);
 
   // Identity-stable so the mixer is built once per stored run, not every render.
   const sources = useMemo(
@@ -63,6 +67,23 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   useEffect(() => {
     if (mixer.kind === 'ready') mixer.player.applyMix(channels);
   }, [channels, mixer]);
+
+  // A new player starts at unity; carry the person's choice over to it.
+  useEffect(() => {
+    if (mixer.kind === 'ready') mixer.player.setStretch(stretch);
+  }, [stretch, mixer]);
+
+  const player = mixer.kind === 'ready' ? mixer.player : null;
+  const setClick = useCallback((grid: BeatGrid | null, level: number) => player?.setClick(grid, level), [player]);
+  const setLoop = useCallback(
+    (next: LoopSeconds | null) => {
+      if (!player) return;
+      player.setLoop(next);
+      setLoopState(player.loop);
+    },
+    [player],
+  );
+  const stemFiles = useMemo(() => (complete ? complete.stems.map((s) => s.file) : []), [complete]);
 
   useEffect(() => () => audio.current?.pause(), []);
 
@@ -195,14 +216,26 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
             value={Math.min(clock.position, clock.duration || 1)}
             aria-label="Position"
             onChange={(e) => {
-              if (mixer.kind === 'ready') mixer.player.seek(Number(e.target.value));
+              if (mixer.kind !== 'ready') return;
+              const to = Number(e.target.value);
+              // Dragging out of the loop means leaving it; the card must not keep saying "Looping".
+              if (loop && (to < loop.startSec || to >= loop.endSec)) {
+                mixer.player.setLoop(null);
+                setLoopState(null);
+              }
+              mixer.player.seek(to);
             }}
           />
           <span className="time">
             {formatClock(clock.position)} / {formatClock(clock.duration)}
           </span>
         </div>
-      ) : (
+      ) : null}
+      {synced && <PracticeControls value={stretch} status={clock.stretchStatus} onChange={setStretch} />}
+      {synced && (
+        <BeatControls files={stemFiles} duration={clock.duration} position={clock.position} loop={loop} onClick={setClick} onLoop={setLoop} />
+      )}
+      {synced ? null : (
         <audio
           ref={audio}
           preload="none"

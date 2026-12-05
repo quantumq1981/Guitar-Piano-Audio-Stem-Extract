@@ -14,3 +14,4 @@ out/
 stems-out/
 .data/
 .playwright-mcp/
+scripts/__pycache__/

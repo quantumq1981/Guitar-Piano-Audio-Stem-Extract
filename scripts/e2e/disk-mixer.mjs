@@ -165,6 +165,123 @@ check(snrL > 100 && snrR > 100, `both channels match the expected mix (>100 dB)`
 // since the stems are different frequencies.
 check(gotL.some((v) => v !== 0), 'output is not silence');
 
+
+// ---------------------------------------------------------------- Part E -----
+// The stretch path of the SAME built worklet: the Signalsmith WASM must
+// instantiate inside AudioWorkletGlobalScope (no fetch, no atob, no document),
+// transpose the tonal stems and not the drums, and consume input at the rate.
+console.log('\nPart E — tempo/key in the built worklet, rendered offline');
+const stretched = await page.evaluate(
+  async ({ workletUrl, rate }) => {
+    const stems = 2;
+    const channels = 2;
+    const seconds = 3;
+    const frames = rate * seconds;
+    const outFrames = rate * 2;
+    const run = async (playRate, semitones, solo) => {
+      const CONTROL_SLOTS = 6;
+      const controlBytes = CONTROL_SLOTS * 4;
+      const gainBytes = stems * 4;
+      const sab = new SharedArrayBuffer(controlBytes + gainBytes + stems * channels * frames * 4);
+      const control = new Int32Array(sab, 0, CONTROL_SLOTS);
+      const gains = new Float32Array(sab, controlBytes, stems);
+      const audio = new Float32Array(sab, controlBytes + gainBytes, stems * channels * frames);
+      // Stem 0 'piano' 440 Hz (tonal bus), stem 1 'drums' 220 Hz (unpitched bus),
+      // each with a click at 0.5 s to time the output against.
+      const freq = [440, 220];
+      for (let s = 0; s < stems; s++) {
+        for (let c = 0; c < channels; c++) {
+          const base = (s * channels + c) * frames;
+          for (let k = 0; k < frames; k++) audio[base + k] = 0.25 * Math.sin((2 * Math.PI * freq[s] * k) / rate);
+          for (let k = 0; k < 32; k++) audio[base + rate / 2 + k] = 1;
+        }
+      }
+      gains.set(solo === 0 ? [1, 0] : [0, 1]);
+      control[1] = 1;
+      control[2] = frames;
+      control[5] = frames;
+      // Stretch params, also laid out here independently of core: 5 x int32
+      // (engaged, report epoch, heard, status, done) then 2 x float32 (rate, semitones).
+      const stretchSab = new SharedArrayBuffer(7 * 4);
+      const sInts = new Int32Array(stretchSab, 0, 5);
+      const sFloats = new Float32Array(stretchSab, 20, 2);
+      sInts[0] = 1;
+      sFloats[0] = playRate;
+      sFloats[1] = semitones;
+
+      // Instantiate in a realtime context's worklet scope first is not needed:
+      // the processor waits, unconsumed, until the WASM is ready.
+      const ctx = new OfflineAudioContext({ numberOfChannels: channels, length: outFrames, sampleRate: rate });
+      await ctx.audioWorklet.addModule(workletUrl);
+      const node = new AudioWorkletNode(ctx, 'stem-mixer', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [channels],
+        processorOptions: { buffer: sab, stems, channels, capacityFrames: frames, prerollFrames: 2_205, stretchBuffer: stretchSab, buses: [0, 1] },
+      });
+      node.connect(ctx.destination);
+      // An offline render can start before the WASM has compiled; suspend at
+      // the first quantum and wait for the ready flag the way the UI would.
+      const ready = ctx.suspend(128 / rate);
+      const started = ctx.startRendering();
+      await ready;
+      const t0 = performance.now();
+      while (Atomics.load(sInts, 3) === 0 && performance.now() - t0 < 5_000) await new Promise((r) => setTimeout(r, 10));
+      const status = Atomics.load(sInts, 3);
+      await ctx.resume();
+      const buf = await started;
+      return { left: buf.getChannelData(0), status, heard: Atomics.load(sInts, 2), read: control[3], underrun: control[4] };
+    };
+    const dominant = (x, lo, hi) => {
+      let best = 0;
+      let bestHz = 0;
+      for (let hz = lo; hz <= hi; hz += 0.5) {
+        let re = 0;
+        let im = 0;
+        const w = (2 * Math.PI * hz) / rate;
+        for (let n = 0; n < x.length; n++) {
+          const h = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (x.length - 1));
+          re += x[n] * h * Math.cos(w * n);
+          im += x[n] * h * Math.sin(w * n);
+        }
+        if (re * re + im * im > best) {
+          best = re * re + im * im;
+          bestHz = hz;
+        }
+      }
+      return bestHz;
+    };
+    const argmax = (x) => {
+      let at = 0;
+      for (let n = 0; n < x.length; n++) if (Math.abs(x[n]) > Math.abs(x[at])) at = n;
+      return at;
+    };
+    const tonal = await run(0.75, 3, 0);
+    const drums = await run(0.75, 3, 1);
+    const seg = (x) => x.subarray(rate * 1.2, rate * 1.2 + 16_384);
+    return {
+      status: tonal.status,
+      tonalHz: dominant(seg(tonal.left), 400, 600),
+      drumsHz: dominant(seg(drums.left), 150, 300),
+      tonalClick: argmax(tonal.left.subarray(0, rate)) / rate,
+      drumsClick: argmax(drums.left.subarray(0, rate)) / rate,
+      heard: tonal.heard / rate,
+      read: tonal.read / rate,
+      underrun: tonal.underrun,
+    };
+  },
+  { workletUrl: `${origin}/assets/${workletFile}`, rate: RATE },
+);
+console.log(`  WASM status ${stretched.status}; tonal ${stretched.tonalHz} Hz, drums ${stretched.drumsHz} Hz`);
+console.log(`  click heard at ${stretched.tonalClick.toFixed(3)} s (tonal) / ${stretched.drumsClick.toFixed(3)} s (drums), ideal ${(0.5 / 0.75).toFixed(3)} s`);
+console.log(`  after 2 s of output at 0.75x: playhead ${stretched.heard.toFixed(3)} s, taken from the ring ${stretched.read.toFixed(3)} s, underrun ${stretched.underrun}`);
+check(stretched.status === 1, 'the stretcher instantiates inside AudioWorkletGlobalScope');
+check(Math.abs(stretched.tonalHz - 440 * 2 ** (3 / 12)) < 3, `tonal stems move up 3 semitones (${stretched.tonalHz} Hz, want 523.3)`);
+check(Math.abs(stretched.drumsHz - 220) < 2, `drums keep their pitch (${stretched.drumsHz} Hz)`);
+check(Math.abs(stretched.tonalClick - 0.5 / 0.75) < 0.025 && Math.abs(stretched.drumsClick - stretched.tonalClick) < 0.005, 'both buses play the click on time and together');
+check(Math.abs(stretched.heard - 1.5) < 0.02, `playhead moves at 0.75x (${stretched.heard.toFixed(3)} s after 2 s)`);
+check(stretched.underrun === 0, 'no underrun');
+
 // ---------------------------------------------------------------- Part B -----
 console.log('\nPart B — realtime: DiskStemPlayer over stems in OPFS');
 const realtime = await page.evaluate(
@@ -251,7 +368,70 @@ const realtime = await page.evaluate(
     await new Promise((r) => setTimeout(r, 150));
     const stillPaused = player.position;
 
+
+    // Tempo/key through the public API: enable, play, measure the clock's speed,
+    // switch back to unity mid-play, and check nothing jumps.
+    const t0 = performance.now();
+    while (player.stretchStatus === 'loading' && performance.now() - t0 < 5_000) await new Promise((r) => setTimeout(r, 20));
+    const stretchStatus = player.stretchStatus;
+    player.seek(1);
+    player.setStretch({ rate: 0.5, semitones: 2 });
+    await player.play();
+    await new Promise((r) => setTimeout(r, 400));
+    const s0 = player.position;
+    const w0 = performance.now();
+    await new Promise((r) => setTimeout(r, 1_000));
+    const s1 = player.position;
+    const stretchSpeed = (s1 - s0) / ((performance.now() - w0) / 1_000);
+    const underrunStretched = player.underrunFrames;
+    const beforeUnity = player.position;
+    player.setStretch({ rate: 1, semitones: 0 });
+    const justAfterUnity = player.position;
+    await new Promise((r) => setTimeout(r, 300));
+    const afterUnity = player.position;
+    player.setStretch({ rate: 1.5, semitones: -3 });
+    player.seek(player.duration - 0.3);
+    await new Promise((r) => setTimeout(r, 900));
+    const stretchedEnd = player.ended;
+    const underrunStretchedEnd = player.underrunFrames;
+    player.pause();
+
+    // Beat grid: a click on a 120 BPM grid and a 0.5 s loop, at unity and at
+    // 0.75x. The wrap is the feeder's, not a seek, so the position must stay in
+    // [2.0, 2.5) and come back round without a dropout or an end.
+    const beats = Array.from({ length: 12 }, (_, i) => i * 0.5);
+    player.setClick({ beats, downbeats: beats.filter((_, i) => i % 4 === 0) }, 0.5);
+    const loopRun = async (rate) => {
+      player.setStretch({ rate, semitones: 0 });
+      player.setLoop({ startSec: 2, endSec: 2.5 });
+      await player.play();
+      await new Promise((r) => setTimeout(r, 300));
+      const before = player.underrunFrames;
+      const seen = [];
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        seen.push(player.position);
+      }
+      const wraps = seen.filter((t, i) => i > 0 && t < seen[i - 1] - 0.2).length;
+      const out = { rate, min: Math.min(...seen), max: Math.max(...seen), wraps, ended: player.ended, underrun: player.underrunFrames - before, loop: player.loop };
+      player.pause();
+      return out;
+    };
+    const loops = [await loopRun(1), await loopRun(0.75)];
+    player.setLoop(null);
+    const loopCleared = player.loop === null;
+    player.setClick(null, 0);
     const result = {
+      loops,
+      loopCleared,
+      stretchStatus,
+      stretchSpeed,
+      underrunStretched,
+      beforeUnity,
+      justAfterUnity,
+      afterUnity,
+      stretchedEnd,
+      underrunStretchedEnd,
       duration: player.duration,
       sampleRate: player.sampleRate,
       contextRate: player.context.sampleRate,
@@ -301,6 +481,22 @@ check(
 );
 check(realtime.pausedHolds, 'pause holds the position');
 check(realtime.underrunFrames === 0, `fed from disk without a dropout (${realtime.underrunFrames} frames)`);
+console.log(`  stretcher ${realtime.stretchStatus}; clock at 0.5x ran ${realtime.stretchSpeed.toFixed(3)} s per s (underrun ${realtime.underrunStretched})`);
+console.log(`  back to unity: ${realtime.beforeUnity.toFixed(3)} → ${realtime.justAfterUnity.toFixed(3)} → ${realtime.afterUnity.toFixed(3)} s after 0.3 s`);
+check(realtime.stretchStatus === 'ready', 'the stretcher is ready in a realtime context');
+check(Math.abs(realtime.stretchSpeed - 0.5) < 0.06, `the playhead runs at half speed at 0.5x (${realtime.stretchSpeed.toFixed(3)})`);
+check(realtime.underrunStretched === 0, `no dropout while stretching (${realtime.underrunStretched} frames)`);
+check(Math.abs(realtime.justAfterUnity - realtime.beforeUnity) < 0.05, 'switching back to unity does not jump the playhead');
+check(realtime.afterUnity > realtime.justAfterUnity + 0.15, `and playback carries on at full speed (${realtime.afterUnity.toFixed(3)} s)`);
+check(realtime.stretchedEnd && realtime.underrunStretchedEnd === 0, `a stretched tail drains and ends cleanly (ended ${realtime.stretchedEnd}, underrun ${realtime.underrunStretchedEnd})`);
+
+for (const l of realtime.loops) {
+  console.log(`  loop 2.0–2.5 s at ${l.rate}x: position ${l.min.toFixed(3)}–${l.max.toFixed(3)} s, ${l.wraps} wraps, underrun ${l.underrun}`);
+  check(l.min >= 1.99 && l.max < 2.51, `the playhead stays inside the loop at ${l.rate}x`);
+  check(l.wraps >= 2 && !l.ended, `the loop wraps (${l.wraps} times in 2 s) and never ends at ${l.rate}x`);
+  check(l.underrun === 0, `the wrap is gapless: no dropout with the click lane on at ${l.rate}x (${l.underrun} frames)`);
+}
+check(realtime.loopCleared, 'stop looping clears the loop');
 
 // ---------------------------------------------------------------- Part C -----
 // The same path a person takes: the diagnostics card, which is also how a

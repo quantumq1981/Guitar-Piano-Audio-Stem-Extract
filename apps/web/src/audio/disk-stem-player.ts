@@ -19,8 +19,23 @@
  * 44.1 kHz stem through a 48 kHz context would run it 8.8% fast and sharp.
  * Callers fall back to the one-stem-at-a-time path instead.
  */
-import type { StemName } from '@stemsplit/core';
-import { MixRing, mixRingLayout } from '@stemsplit/core';
+import type { BeatTimes, LoopFrames, LoopSeconds, StemName, StretchSettings } from '@stemsplit/core';
+import {
+  MixRing,
+  STRETCH_PARAMS_BYTES,
+  STRETCH_STATUS_FAILED,
+  STRETCH_STATUS_READY,
+  StretchParams,
+  UNITY_STRETCH,
+  loopApplies,
+  loopFramesOf,
+  mixRingLayout,
+  normaliseStretch,
+  playheadFrame,
+  stretchBusOf,
+  songFrameAt,
+  stretchEngaged,
+} from '@stemsplit/core';
 import mixerWorkletUrl from './mixer.worklet.ts?worker&url';
 import type { FeederCommand, FeederEvent } from './disk-feeder.worker.ts';
 import type { StemChannelState } from './mix-logic.ts';
@@ -80,8 +95,20 @@ export class DiskStemPlayer {
   readonly #worker: Worker;
   readonly #ring: MixRing;
   readonly #totalFrames: number;
+  readonly #params: StretchParams;
   /** Frame the current epoch started at: the ring's cursor resets on seek. */
   #baseFrame = 0;
+  /**
+   * The ring epoch the current position belongs to. The feeder bumps the ring's
+   * epoch once per seek, asynchronously; counting seeks here means a report
+   * from the epoch BEFORE a seek is never added to the new base frame.
+   */
+  #epoch: number;
+  #stretch: StretchSettings = UNITY_STRETCH;
+  /** The loop in force, or null. An epoch plays it only when it starts before the loop's end. */
+  #loop: LoopFrames | null = null;
+  /** Ring lane of the click: the one after the last stem. */
+  readonly #clickLane: number;
   #closed = false;
 
   private constructor(args: {
@@ -92,6 +119,7 @@ export class DiskStemPlayer {
     worker: Worker;
     ring: MixRing;
     totalFrames: number;
+    params: StretchParams;
   }) {
     this.stems = args.stems;
     this.sampleRate = args.sampleRate;
@@ -100,6 +128,10 @@ export class DiskStemPlayer {
     this.#worker = args.worker;
     this.#ring = args.ring;
     this.#totalFrames = args.totalFrames;
+    this.#params = args.params;
+    this.#epoch = args.ring.epoch;
+    this.#clickLane = args.stems.length;
+    this.#ring.gains[this.#clickLane] = 0;
   }
 
   static async create(sources: readonly DiskStemSource[]): Promise<DiskStemPlayer> {
@@ -144,10 +176,17 @@ export class DiskStemPlayer {
     }
 
     const capacityFrames = Math.ceil(RING_SECONDS * sampleRate);
-    const layout = mixRingLayout(sources.length, CHANNELS, capacityFrames);
+    // One lane per stem plus the click, which is silent until a beat grid and
+    // a click volume are set. 0.7 MB more ring for a lane that costs nothing
+    // when unused, against re-creating the whole player to add it later.
+    const lanes = sources.length + 1;
+    const layout = mixRingLayout(lanes, CHANNELS, capacityFrames);
     const buffer = new SharedArrayBuffer(layout.totalBytes);
     const ring = new MixRing(buffer, layout);
     ring.gains.fill(1);
+    const stretchBuffer = new SharedArrayBuffer(STRETCH_PARAMS_BYTES);
+    const params = new StretchParams(stretchBuffer);
+    params.set(UNITY_STRETCH);
 
     try {
       await ctx.audioWorklet.addModule(mixerWorkletUrl);
@@ -164,10 +203,12 @@ export class DiskStemPlayer {
       // its first render quantum rather than one message later.
       processorOptions: {
         buffer,
-        stems: sources.length,
+        stems: lanes,
         channels: CHANNELS,
         capacityFrames,
         prerollFrames: Math.ceil(PREROLL_SECONDS * sampleRate),
+        stretchBuffer,
+        buses: [...sources.map((s) => stretchBusOf(s.stem)), stretchBusOf('click')],
       },
     });
     node.connect(ctx.destination);
@@ -187,6 +228,7 @@ export class DiskStemPlayer {
       channels: CHANNELS,
       capacityFrames,
       startFrame: 0,
+      clickLane: true,
     };
     worker.postMessage(start);
 
@@ -207,6 +249,7 @@ export class DiskStemPlayer {
       worker,
       ring,
       totalFrames,
+      params,
     });
   }
 
@@ -214,8 +257,21 @@ export class DiskStemPlayer {
     return this.#totalFrames / this.sampleRate;
   }
 
+  /**
+   * Song seconds being HEARD, read from the audio thread's report for the
+   * current epoch. With tempo or key changed the stretcher holds ~0.1 s of
+   * audio, so the frames taken out of the ring are not what is playing; the
+   * worklet subtracts that latency (core `heardInputFrames`) and this is the
+   * only place the result is turned into a position.
+   */
   get position(): number {
-    return Math.min(this.#totalFrames, this.#baseFrame + this.#ring.framesRead) / this.sampleRate;
+    return this.#positionFrame() / this.sampleRate;
+  }
+
+  #positionFrame(): number {
+    const report = this.#params.heardFor(this.#epoch);
+    if (!loopApplies(this.#baseFrame, this.#loop)) return playheadFrame(this.#baseFrame, report, this.#totalFrames);
+    return songFrameAt(this.#baseFrame, Math.max(0, report?.heard ?? 0), this.#loop);
   }
 
   get playing(): boolean {
@@ -223,7 +279,40 @@ export class DiskStemPlayer {
   }
 
   get ended(): boolean {
-    return this.#baseFrame + this.#ring.framesRead >= this.#totalFrames;
+    if (loopApplies(this.#baseFrame, this.#loop)) return false;
+    if (this.#baseFrame >= this.#totalFrames) return true;
+    return this.#params.heardFor(this.#epoch)?.done ?? false;
+  }
+
+  /** Current tempo and key. */
+  get stretch(): StretchSettings {
+    return this.#stretch;
+  }
+
+  /** 'ready' once the stretcher has loaded; 'failed' if this device would not run it. */
+  get stretchStatus(): 'loading' | 'ready' | 'failed' {
+    const s = this.#params.status;
+    return s === STRETCH_STATUS_READY ? 'ready' : s === STRETCH_STATUS_FAILED ? 'failed' : 'loading';
+  }
+
+  /**
+   * Changes tempo and/or key. Moving between unity and anything else switches
+   * the audio thread between its two paths, which is done as a seek to the
+   * current position (a new epoch, ~50-150 ms of refill) so the playhead never
+   * jumps by the stretcher's latency. Changes while already stretching are live.
+   */
+  setStretch(settings: StretchSettings): void {
+    if (this.#closed) return;
+    const next = normaliseStretch(settings);
+    const wasEngaged = stretchEngaged(this.#stretch);
+    const engaged = stretchEngaged(next) && this.stretchStatus !== 'failed';
+    this.#stretch = engaged ? next : UNITY_STRETCH;
+    this.#params.set(this.#stretch);
+    if (engaged !== wasEngaged) {
+      const at = this.position;
+      this.#params.engaged = engaged;
+      this.seek(at);
+    }
   }
 
   /** Frames the audio thread asked for and did not get. 0 is a clean run. */
@@ -280,9 +369,44 @@ export class DiskStemPlayer {
     this.#ring.playing = false;
     const frame = Math.max(0, Math.min(this.#totalFrames, Math.round(seconds * this.sampleRate)));
     this.#baseFrame = frame;
-    const command: FeederCommand = { type: 'seek', frame };
+    // The feeder resets the ring exactly once per seek command.
+    this.#epoch += 1;
+    const command: FeederCommand = { type: 'seek', frame, loop: this.#loop };
     this.#worker.postMessage(command);
     if (wasPlaying) this.#ring.playing = true;
+  }
+
+  /** The loop in force, in seconds, or null. */
+  get loop(): LoopSeconds | null {
+    return this.#loop ? { startSec: this.#loop.start / this.sampleRate, endSec: this.#loop.end / this.sampleRate } : null;
+  }
+
+  /**
+   * Loops [start, end) until cleared. The wrap itself is sample-accurate and
+   * gapless (the feeder writes the loop into the ring endlessly, core
+   * `songRunAt`); setting or clearing it is a seek, because the ring already
+   * holds up to 2 s of what would have followed. Outside the loop the playhead
+   * jumps to its start, inside it stays where it is.
+   */
+  setLoop(loop: LoopSeconds | null): void {
+    if (this.#closed) return;
+    const at = this.#positionFrame();
+    this.#loop = loop ? loopFramesOf(loop, this.sampleRate, this.#totalFrames) : null;
+    const l = this.#loop;
+    const target = l && (at < l.start || at >= l.end) ? l.start : at;
+    this.seek(target / this.sampleRate);
+  }
+
+  /**
+   * The click: beat times to place it, and its level (0 silences it). The
+   * click follows the tracked beats, so it drifts with the band; it is on the
+   * unpitched bus, so it follows tempo changes and is never transposed.
+   */
+  setClick(grid: BeatTimes | null, gain: number): void {
+    if (this.#closed) return;
+    const command: FeederCommand = { type: 'grid', grid };
+    this.#worker.postMessage(command);
+    this.#ring.gains[this.#clickLane] = grid && Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0;
   }
 
   /** Applies faders, solo and mute, resolved by the same pure logic as the UI. */

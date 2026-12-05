@@ -18,7 +18,21 @@
  * for it; the player refuses to start unless the context rate already equals
  * the stems' rate, so a 44.1 kHz stem can never be played out at 48 kHz.
  */
-import { MixRing, gainStepFor, mixRingLayout, primedForPlayback, stepGains, sumStems } from '@stemsplit/core';
+import {
+  MixRing,
+  STRETCH_BUSES,
+  STRETCH_STATUS_FAILED,
+  STRETCH_STATUS_READY,
+  StretchParams,
+  gainStepFor,
+  mixRingLayout,
+  primedForPlayback,
+  stepGains,
+  sumStems,
+} from '@stemsplit/core';
+import createSignalsmithModule from './vendor/signalsmith-stretch.js';
+import { StretchEngine } from './stretch-engine.ts';
+import { StretchedMix } from './stretched-mix.ts';
 
 // AudioWorkletGlobalScope is not in TypeScript's DOM lib. Declared module-local
 // rather than with `declare global`, so these names do not leak into the app.
@@ -41,6 +55,12 @@ export interface MixerInit {
   readonly capacityFrames: number;
   /** Frames to wait for before the first read of an epoch; see `primedForPlayback`. */
   readonly prerollFrames: number;
+  /**
+   * Tempo/key: the shared parameter block (`StretchParams`) and each stem's bus.
+   * Absent means no stretcher at all; the mixer is then exactly the unity path.
+   */
+  readonly stretchBuffer?: SharedArrayBuffer;
+  readonly buses?: readonly number[];
 }
 
 class StemMixerProcessor extends AudioWorkletProcessor {
@@ -54,6 +74,11 @@ class StemMixerProcessor extends AudioWorkletProcessor {
   /** Epoch this processor has prerolled for; -1 until the first quantum. */
   #epoch = -1;
   #primed = false;
+  #params: StretchParams | null = null;
+  /** Built once both WASM instances are ready; null until then (or for ever, on failure). */
+  #stretch: StretchedMix | null = null;
+  /** Whether THIS epoch runs through the stretcher. Latched at the epoch's start. */
+  #engaged = false;
 
   /**
    * Configured through `processorOptions`, which the constructor receives
@@ -80,6 +105,35 @@ class StemMixerProcessor extends AudioWorkletProcessor {
     // Start from the gains the UI has already set, so the first quantum does
     // not fade up from silence after a seek.
     this.#current.set(this.#ring.gains.subarray(0, stems));
+
+    if (init.stretchBuffer && init.buses) {
+      const params = new StretchParams(init.stretchBuffer);
+      this.#params = params;
+      const ring = this.#ring;
+      const buses = init.buses;
+      const step = this.#step;
+      // Instantiated eagerly, off the render path: the module is ~100 KB of
+      // base64 WASM and takes a few ms, long before anyone touches a slider.
+      // One instance per bus, because the C API holds one global stretcher.
+      Promise.all(Array.from({ length: STRETCH_BUSES }, () => createSignalsmithModule()))
+        .then((modules) => {
+          const engines = modules.map((m) => new StretchEngine(m, channels, sampleRate));
+          this.#stretch = new StretchedMix({
+            ring,
+            params,
+            engines,
+            buses,
+            channels,
+            maxQuantum: SCRATCH_FRAMES,
+            gainStep: step,
+            initialGains: this.#current,
+          });
+          params.status = STRETCH_STATUS_READY;
+        })
+        .catch(() => {
+          params.status = STRETCH_STATUS_FAILED;
+        });
+    }
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
@@ -104,22 +158,52 @@ class StemMixerProcessor extends AudioWorkletProcessor {
     // publishes the epoch last, so seeing it means the cursors are zeroed and
     // the new `total` is visible.
     const epoch = ring.epoch;
+    const params = this.#params;
     if (epoch !== this.#epoch) {
+      // Whether to stretch is decided once per epoch: switching mid-epoch would
+      // jump the playhead by the stretcher's latency. The player seeks to the
+      // current position to switch, which makes a new epoch.
+      const wanted = params !== null && params.engaged;
+      if (wanted && params.status !== STRETCH_STATUS_READY && params.status !== STRETCH_STATUS_FAILED) {
+        // Still instantiating: wait, without consuming, rather than playing
+        // this epoch at the wrong speed.
+        for (const plane of out) plane.fill(0);
+        return true;
+      }
+      const stretch = wanted ? this.#stretch : null;
+      if (stretch) {
+        stretch.setGains(this.#current);
+        stretch.startEpoch();
+      } else if (this.#engaged && this.#stretch) {
+        this.#current.set(this.#stretch.gains);
+      }
+      this.#engaged = stretch !== null;
       this.#epoch = epoch;
       this.#primed = false;
     }
     if (!this.#primed) {
-      if (!primedForPlayback(ring.readableFrames, this.#preroll, total)) {
+      const preroll = this.#engaged ? Math.max(this.#preroll, this.#stretch!.prerollFrames(frames)) : this.#preroll;
+      if (!primedForPlayback(ring.readableFrames, preroll, total)) {
         for (const plane of out) plane.fill(0);
         return true;
       }
       this.#primed = true;
     }
 
+    if (this.#engaged) {
+      const stretch = this.#stretch!;
+      const n = Math.min(frames, SCRATCH_FRAMES);
+      const heard = stretch.render(out, n, total);
+      if (n < frames) for (const plane of out) plane.fill(0, n, frames);
+      params!.report(epoch, heard, total >= 0 && heard >= total);
+      return true;
+    }
+
     const remaining = total >= 0 ? total - ring.framesRead : Number.POSITIVE_INFINITY;
     const want = Math.min(frames, SCRATCH_FRAMES, remaining);
     if (want <= 0) {
       for (const plane of out) plane.fill(0);
+      params?.report(epoch, ring.framesRead, true);
       return true;
     }
 
@@ -131,6 +215,7 @@ class StemMixerProcessor extends AudioWorkletProcessor {
     // Frames the producer could not supply, and any tail past the song's end,
     // are silence. Without this the output would repeat the previous quantum.
     if (got < frames) for (const plane of out) plane.fill(0, got, frames);
+    params?.report(epoch, ring.framesRead, total >= 0 && ring.framesRead >= total);
     return true;
   }
 }

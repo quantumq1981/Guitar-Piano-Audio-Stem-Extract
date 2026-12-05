@@ -59,7 +59,7 @@ async function main(): Promise<void> {
   const threadsAt = args.indexOf('--threads');
   const threads = threadsAt >= 0 ? Number(args[threadsAt + 1]) : 1;
   if (!Number.isInteger(threads) || threads < 1) throw new Error('--threads needs a positive integer');
-  const [modelPath, refPath, ...songs] = args.filter((a, i) => a !== '--wasm' && i !== threadsAt && i !== threadsAt + 1);
+  const [modelPath, refPath, ...songs] = args.filter((a, i) => a !== '--wasm' && (threadsAt < 0 || (i !== threadsAt && i !== threadsAt + 1)));
   if (!modelPath || !refPath || songs.length === 0) {
     console.error('usage: beats-parity.ts <beat.onnx> <reference.json> <song> [...]');
     process.exit(2);

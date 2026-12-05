@@ -110,7 +110,12 @@
 The from-disk mixer gains a **Beats** card under the tempo card (`components/BeatControls.tsx`): "Find the beats"
 (explicit, because it downloads 10.5 MB once), then BPM and meter, a click with its own level, and "loop 1/2/4/8 bars
 from here". The grid is stored as `beats.json` beside the stems, so it is found once per song and deleted with them
-(a new run removes the whole directory). **Count-in and beat ticks on the waveform were not built.**
+(a new run removes the whole directory). **Count-in was not built.**
+**Bar lines on the waveforms [2026-12-05]**: core `waveformMarks` places a line per bar in bin units, thinned to every
+2nd/4th/8th… bar until lines are ≥ 8 of the 160 bins apart (~7 px on a 140 px phone row; 4 bins read as a texture in
+the screenshot), plus the loop's span. `StoredStems` keeps the grid it gets from `BeatControls` and draws both on every
+row. E2E: `scripts/e2e/waveform-marks.mjs` seeds a finished run + `beats.json` straight into OPFS (no model needed) and
+checks positions, the loop span and its removal (Chromium and WebKit, `--shot` for a screenshot).
 
 - **Model**: Beat This! `small0` (MIT code and weights), exported by `scripts/beat_this_onnx.py` from a sha256-pinned
   checkpoint (TorchScript exporter: torch 2.15's dynamo exporter fails on it), opset 17, dynamic time axis. Pinned as

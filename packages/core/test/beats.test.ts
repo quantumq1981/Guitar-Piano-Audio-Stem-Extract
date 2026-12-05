@@ -264,3 +264,46 @@ describe('beatAnalysisThreads', () => {
     expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 0 })).toBe(1);
   });
 });
+
+describe('waveformMarks', () => {
+  const bars = (n: number, every: number, from = 0) => Array.from({ length: n }, (_, i) => from + i * every);
+  const grid = (downbeats: number[]) => ({ beats: [], downbeats });
+
+  it('draws every bar when they are far enough apart, at bin positions', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    // 10 bars of 2 s over 20 s and 160 bins: 16 bins apart (>= 8).
+    const m = waveformMarks(grid(bars(10, 2)), 20, 160);
+    expect(m.everyBars).toBe(1);
+    expect(m.bars).toEqual(bars(10, 16));
+    expect(m.loop).toBeNull();
+  });
+
+  it('thins dense bars to phrases (2, 4, 8 …), always starting on the first bar', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    // 120 bars of 2 s over 240 s and 160 bins: 1.33 bins apart -> every 8th (10.7 bins, >= 8).
+    const m = waveformMarks(grid(bars(120, 2, 0.5)), 240, 160);
+    expect(m.everyBars).toBe(8);
+    expect(m.bars).toHaveLength(15);
+    expect(m.bars[0]).toBeCloseTo((0.5 * 160) / 240, 9);
+    for (let i = 1; i < m.bars.length; i++) expect(m.bars[i]! - m.bars[i - 1]!).toBeGreaterThanOrEqual(8);
+    // An explicit, smaller spacing keeps more lines: every 4th at >= 4 bins.
+    expect(waveformMarks(grid(bars(120, 2, 0.5)), 240, 160, null, 4).everyBars).toBe(4);
+  });
+
+  it('skips bars outside the song or non-finite, and survives degenerate input', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    expect(waveformMarks(grid([-1, 2, Number.NaN, 4, 25]), 20, 160).bars).toEqual([16, 32]);
+    expect(waveformMarks(grid([1, 3]), 0, 160)).toEqual({ bars: [], everyBars: 1, loop: null });
+    expect(waveformMarks(grid([1, 3]), 20, 0).bars).toEqual([]);
+    expect(waveformMarks(grid([1]), 20, 160)).toEqual({ bars: [8], everyBars: 1, loop: null });
+    expect(waveformMarks(grid([]), 20, 160).bars).toEqual([]);
+  });
+
+  it('places the loop and clamps it to the waveform', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 2, endSec: 4 }).loop).toEqual({ x: 16, width: 16 });
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 18, endSec: 30 }).loop).toEqual({ x: 144, width: 16 });
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 25, endSec: 30 }).loop).toBeNull();
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 4, endSec: 4 }).loop).toBeNull();
+  });
+});

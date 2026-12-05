@@ -461,3 +461,49 @@ export function loopLabel(grid: BeatTimes, loop: LoopSeconds): string {
   if (first === null || last === null) return 'Looping';
   return first === last ? `Looping bar ${first}` : `Looping bars ${first}–${last}`;
 }
+
+// --- Marks on a waveform -----------------------------------------------------------
+
+/** Where bar lines and the loop sit on a waveform of `bins` columns spanning `durationSec`. */
+export interface WaveformMarks {
+  /** x positions in bin units (0 … bins), one per marked bar line. */
+  readonly bars: readonly number[];
+  /** Every how many bars a line is drawn: 1, 2, 4, 8 … (phrases when bars are too dense to tell apart). */
+  readonly everyBars: number;
+  /** The loop's span in bin units, clamped to the waveform; null without a loop or when it is off the waveform. */
+  readonly loop: { readonly x: number; readonly width: number } | null;
+}
+
+/**
+ * Bar lines for a waveform: every bar when they are at least `minSpacingBins`
+ * apart on average, else every 2nd, 4th, 8th … bar (counting from bar 1, so a
+ * line always opens a phrase). The default, 8 of the 160 bins the app draws, is
+ * ~7 px on the narrowest phone row (~140 px): denser lines read as a texture,
+ * not as bars (checked by screenshot, scripts/e2e/waveform-marks.mjs). Upbeat/pickup beats before the first downbeat
+ * get no line. Non-finite or out-of-range times are skipped, never drawn at
+ * an edge.
+ */
+export function waveformMarks(
+  grid: BeatTimes,
+  durationSec: number,
+  bins: number,
+  loop: LoopSeconds | null = null,
+  minSpacingBins = 8,
+): WaveformMarks {
+  if (!(durationSec > 0) || !(bins > 0) || !Number.isFinite(durationSec)) return { bars: [], everyBars: 1, loop: null };
+  const scale = bins / durationSec;
+  const inside = grid.downbeats.filter((t) => Number.isFinite(t) && t >= 0 && t < durationSec);
+  let everyBars = 1;
+  if (inside.length >= 2) {
+    const spacing = ((inside.at(-1)! - inside[0]!) / (inside.length - 1)) * scale;
+    while (spacing * everyBars < minSpacingBins && everyBars < inside.length) everyBars *= 2;
+  }
+  const bars = inside.filter((_, i) => i % everyBars === 0).map((t) => t * scale);
+  let span: WaveformMarks['loop'] = null;
+  if (loop && Number.isFinite(loop.startSec) && Number.isFinite(loop.endSec) && loop.endSec > loop.startSec) {
+    const x0 = Math.max(0, loop.startSec * scale);
+    const x1 = Math.min(bins, loop.endSec * scale);
+    if (x1 > x0) span = { x: x0, width: x1 - x0 };
+  }
+  return { bars, everyBars, loop: span };
+}

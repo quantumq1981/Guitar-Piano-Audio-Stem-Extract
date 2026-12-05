@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BeatGrid, LoopSeconds, PeakEnvelope, StemName, StretchSettings } from '@stemsplit/core';
-import { UNITY_STRETCH, STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
+import { UNITY_STRETCH, STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes, waveformMarks } from '@stemsplit/core';
 import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
@@ -50,6 +50,8 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [stretch, setStretch] = useState<StretchSettings>(UNITY_STRETCH);
   const [loop, setLoopState] = useState<LoopSeconds | null>(null);
+  // The beat grid, once BeatControls has found or read it: drawn as bar lines on every waveform.
+  const [grid, setGrid] = useState<BeatGrid | null>(null);
 
   // Identity-stable so the mixer is built once per stored run, not every render.
   const sources = useMemo(
@@ -74,7 +76,13 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   }, [stretch, mixer]);
 
   const player = mixer.kind === 'ready' ? mixer.player : null;
-  const setClick = useCallback((grid: BeatGrid | null, level: number) => player?.setClick(grid, level), [player]);
+  const setClick = useCallback(
+    (next: BeatGrid | null, level: number) => {
+      setGrid(next);
+      player?.setClick(next, level);
+    },
+    [player],
+  );
   const setLoop = useCallback(
     (next: LoopSeconds | null) => {
       if (!player) return;
@@ -84,6 +92,12 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
     [player],
   );
   const stemFiles = useMemo(() => (complete ? complete.stems.map((s) => s.file) : []), [complete]);
+  // Every waveform has the same bin count and spans the song, so one set of marks serves all rows.
+  const binCount = waves ? (Object.values(waves)[0]?.length ?? 0) : 0;
+  const marks = useMemo(
+    () => (synced && grid && binCount > 0 ? waveformMarks(grid, clock.duration, binCount, loop) : undefined),
+    [synced, grid, binCount, clock.duration, loop],
+  );
 
   useEffect(() => () => audio.current?.pause(), []);
 
@@ -318,7 +332,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
                 )}
                 <div className={waves?.[stem] ? 'stem-row__wave' : 'stem-row__wave stem-row__wave--loading'}>
                   {waves?.[stem] && (
-                    <Waveform bins={waves[stem]!} color={color} {...(progress === null ? {} : { progress })} />
+                    <Waveform bins={waves[stem]!} color={color} {...(progress === null ? {} : { progress })} {...(marks ? { marks } : {})} />
                   )}
                 </div>
               </div>

@@ -7,11 +7,13 @@
  * the comparison is on what matters: beat times, scored with the standard
  * 70 ms F-measure, plus the largest logit difference.
  *
- *   node packages/server/scripts/beats-parity.ts <beat.onnx> <reference.json> <song> [...] [--wasm]
+ *   node packages/server/scripts/beats-parity.ts <beat.onnx> <reference.json> <song> [...] [--wasm [--threads N]]
  *
  * --wasm runs the graph in onnxruntime-web's WASM backend (what the browser
  * runs) instead of onnxruntime-node: WASM sums long float32 reductions less
  * accurately than native (CLAUDE.md), and this model is full of LayerNorms.
+ * --threads N sets onnxruntime-web's WASM thread count (default 1, as the
+ * browser worker ran before it was measured).
  *
  * reference.json: { "<song path>": { "beats": [...], "downbeats": [...], "beatLogits": [...] } }
  * written by `python scripts/beat_this_onnx.py ... --reference-out reference.json <songs>`.
@@ -52,8 +54,12 @@ export function fMeasure(ref: readonly number[], est: readonly number[], tol = 0
 }
 
 async function main(): Promise<void> {
-  const wasm = process.argv.includes('--wasm');
-  const [modelPath, refPath, ...songs] = process.argv.slice(2).filter((a) => a !== '--wasm');
+  const args = process.argv.slice(2);
+  const wasm = args.includes('--wasm');
+  const threadsAt = args.indexOf('--threads');
+  const threads = threadsAt >= 0 ? Number(args[threadsAt + 1]) : 1;
+  if (!Number.isInteger(threads) || threads < 1) throw new Error('--threads needs a positive integer');
+  const [modelPath, refPath, ...songs] = args.filter((a, i) => a !== '--wasm' && (threadsAt < 0 || (i !== threadsAt && i !== threadsAt + 1)));
   if (!modelPath || !refPath || songs.length === 0) {
     console.error('usage: beats-parity.ts <beat.onnx> <reference.json> <song> [...]');
     process.exit(2);
@@ -63,7 +69,7 @@ async function main(): Promise<void> {
   let runChunk: Runner;
   if (wasm) {
     const web = await import('onnxruntime-web');
-    web.env.wasm.numThreads = 1;
+    web.env.wasm.numThreads = threads;
     const s = await web.InferenceSession.create(readFileSync(modelPath), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
     runChunk = async (input, n) => (await s.run({ spect: new web.Tensor('float32', input, [1, n, LOGMEL_MELS]) })).logits!.data as Float32Array;
   } else {
@@ -93,7 +99,7 @@ async function main(): Promise<void> {
     console.log(
       JSON.stringify({
         song: song.split('/').at(-1),
-        runtime: wasm ? 'onnxruntime-web (wasm)' : 'onnxruntime-node',
+        runtime: wasm ? `onnxruntime-web (wasm, ${threads} thread${threads === 1 ? '' : 's'})` : 'onnxruntime-node',
         seconds: +(x22.length / 22_050).toFixed(1),
         frames: { ts: frames, upstream: ref.beatLogits.length },
         beats: { ts: got.beats.length, upstream: ref.beats.length, F: +fb.toFixed(4) },

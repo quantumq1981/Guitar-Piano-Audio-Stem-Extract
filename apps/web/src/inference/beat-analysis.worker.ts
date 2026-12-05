@@ -4,26 +4,36 @@
  * file locks), sums them back to the mixture, and runs the core analysis with
  * the pinned Beat This! graph in onnxruntime-web (WASM).
  *
- * One thread [M, Node, onnxruntime-web WASM]: 18-40 s of model time for songs
- * of 2:42-6:22 (native ORT: 2.4 s for 2:42). Slow but once per song, with a
- * progress bar; more threads were not measured and would compete with the
- * audio worklet if the person plays while it runs.
+ * Threads (beatAnalysisThreads, core): up to 4, one core left for the audio
+ * thread. Measured 40.3 / 19.2 / 11.6 s of model time at 1 / 2 / 4 threads for a
+ * 267 s song, same beats. The protocol retries once on one thread if a threaded
+ * start fails (Safari can refuse the shared memory).
  */
 import { BEAT_MODEL, LOGMEL_MELS, analyseBeats } from '@stemsplit/core';
 import { loadPinnedGraph } from '../platform/model-cache.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
 import type { FromBeatAnalysis, ToBeatAnalysis } from './beat-analysis-protocol.ts';
+import { installWasmMemoryCap } from './wasm-memory.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
 
 const post = (msg: FromBeatAnalysis) => self.postMessage(msg);
 
+// Installed before ORT is imported: ORT creates its memory while initialising.
+installWasmMemoryCap(BEAT_MODEL.wasmMemoryCapPages);
+
 async function analyse(msg: ToBeatAnalysis): Promise<void> {
   let graph: Uint8Array | null = await loadPinnedGraph(BEAT_MODEL, (loaded, total) => post({ type: 'model-progress', loaded, total }));
   const ort = await import('onnxruntime-web/wasm');
-  ort.env.wasm.numThreads = 1;
-  const session = await ort.InferenceSession.create(graph, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  ort.env.wasm.numThreads = msg.threads;
+  const session = await ort.InferenceSession.create(graph, {
+    executionProviders: ['wasm'],
+    graphOptimizationLevel: 'all',
+    enableCpuMemArena: false,
+    enableMemPattern: false,
+  });
   graph = null; // the session holds its own copy
+  post({ type: 'session', threads: msg.threads });
   try {
     const sources = await Promise.all(msg.files.map((f) => wavFileSource(f)));
     const grid = await analyseBeats(

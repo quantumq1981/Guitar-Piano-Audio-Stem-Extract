@@ -24,7 +24,7 @@
 - Re-vendor / verify the tempo stretcher: `node scripts/vendor-signalsmith.mjs [--check]` (sha-pinned npm release)
 - Beat model (export + parity + fixtures): `python scripts/beat_this_onnx.py --model small0 --out <file> [--audio <songs>…] [--fixtures packages/core/test/fixtures] [--reference-out <ref.json>]`
   (pinned versions are in `pages.yml`'s beat step). TS pipeline vs upstream on real songs:
-  `node packages/server/scripts/beats-parity.ts <beat.onnx> <ref.json> <songs>… [--wasm]`. Browser E2E:
+  `node packages/server/scripts/beats-parity.ts <beat.onnx> <ref.json> <songs>… [--wasm [--threads N]]`. Browser E2E:
   `scripts/e2e/beat-grid.mjs` (needs `VITE_MODEL_MIRROR=/__models` and the graph at `dist/__models/<sha256>.onnx`)
 - Server-side bench of any ONNX file: `node packages/server/scripts/bench-artifact.ts <model.onnx> <audio> [secs] [threads] [all|disabled]`
 - Browser E2E: build web with `VITE_MODEL_MIRROR=/__models VITE_API_BASE=http://localhost:8787`, hard-link the graph to
@@ -105,12 +105,48 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-05, latest) — beat grid, click and bar loops (review item #9)
+## Status (2026-12-05, latest) — beat grid, click and bar loops (review item #9), now in both mixers
 
 The from-disk mixer gains a **Beats** card under the tempo card (`components/BeatControls.tsx`): "Find the beats"
 (explicit, because it downloads 10.5 MB once), then BPM and meter, a click with its own level, and "loop 1/2/4/8 bars
 from here". The grid is stored as `beats.json` beside the stems, so it is found once per song and deleted with them
-(a new run removes the whole directory). **Count-in and beat ticks on the waveform were not built.**
+(a new run removes the whole directory).
+**Count-in [2026-12-05]**: one bar of clicks on every `play()`, IN the ring as a lead-in region of the epoch (core
+`countInFor`), so it is sample-locked to the song and goes through the stretcher with it (one bar = 2.0 s at 1×,
+4.0 s at 0.5×, measured). Local tempo (median of 4 intervals) and the song's meter; phase-aligned when a beat is
+within one beat of the start, so the count runs into the next beat and the accent falls on the song's "one" even
+mid-bar; otherwise a plain bar. The playhead holds at the start through it (`epochSongFrame`). The song click and the
+count-in share the click lane: the lane's gain is the click's level when on, else the count-in's while the epoch has
+one, and the feeder writes the song part as silence when the click is off (`FeederGrid.songClick`) — a lane gain alone
+cannot tell the two apart. E2E Part B taps the output with an AnalyserNode: audible with the click off at 1× and 0.5×,
+silent at level 0 (re-checked by injecting "count-in gain follows the click"). Two measurement traps found there, not
+product bugs: the analyser's 46 ms window still holds pre-pause audio for the first ~75 ms, and at 0.5× the
+stretcher's window pre-rings the song's first onset ~25 ms before the count-in ends (0.144).
+**In-memory mixer gets the practice tools [2026-12-05]**: `StemMixer` (server stems, desktop device runs) now runs
+the same `DiskStemPlayer` engine as stored stems, fed from float32 WAV Blobs encoded from the StemPlayer's buffers
+(`wavFileSource` reads them by slice like OPFS files), so tempo/key, beats, click, count-in, loops and bar lines are
+one implementation on both screens. Cost: a second copy of the audio [E: ~508 MB for six 4-min stems], desktop only
+(phones are on the disk path). The StemPlayer is paused once the synced engine is ready and only renders if it cannot
+start (then the old transport and a one-line note). Shared pieces: `audio/use-practice.ts` (stretch, loop, seek that
+drops a loop it leaves, click, count-in, marks), `components/SyncedTransport.tsx`, `audio/beat-grid-store.ts`
+(`opfsBeatGridStore` beside stored stems; `memoryBeatGridStore` per player, NOT written into OPFS, where a stray file
+in the run directory would read as an unfinished run). Beat finding needs 44.1 kHz stems; server stems are decoded at
+the context rate, so on a 48 kHz device the card says so instead of offering the button. E2E
+`scripts/e2e/stem-mixer.mjs` drives the real component over a real StemPlayer (dev-server harness
+`apps/web/e2e/stem-mixer.html`, the model served by `page.route` in place of the Pages URL): one engine at a time,
+0.50 s/s at 50 %, 120 BPM found, bar lines, a 2-bar loop stays inside, count-in holds 2 s — Chromium and WebKit.
+Trap: Playwright's `fill('0')` on a range input does not fire React's `onChange` (`fill('0.1')` does; a real click at
+the left edge does) — the script sets the value through the native setter instead.
+**Self-check covers the new audio-thread work [2026-12-05]**: the `#diagnostics` mixer card now also plays its
+synthetic stems at 50 % / +3 st (the stretcher's WASM inside the worklet; the playhead must run 0.5 s/s) and with a
+count-in over a synthetic 120 BPM grid (the playhead must hold one bar), because those are the parts a phone could
+differ on and the card is the only thing a phone runs without stored stems. `disk-mixer.mjs` Part C asserts both lines
+(Chromium, WebKit: 0.50 s/s, held); an injected "count-in ignored" fails it.
+**Bar lines on the waveforms [2026-12-05]**: core `waveformMarks` places a line per bar in bin units, thinned to every
+2nd/4th/8th… bar until lines are ≥ 8 of the 160 bins apart (~7 px on a 140 px phone row; 4 bins read as a texture in
+the screenshot), plus the loop's span. `StoredStems` keeps the grid it gets from `BeatControls` and draws both on every
+row. E2E: `scripts/e2e/waveform-marks.mjs` seeds a finished run + `beats.json` straight into OPFS (no model needed) and
+checks positions, the loop span and its removal (Chromium and WebKit, `--shot` for a screenshot).
 
 - **Model**: Beat This! `small0` (MIT code and weights), exported by `scripts/beat_this_onnx.py` from a sha256-pinned
   checkpoint (TorchScript exporter: torch 2.15's dynamo exporter fails on it), opset 17, dynamic time axis. Pinned as
@@ -129,7 +165,12 @@ from here". The grid is stored as `beats.json` beside the stems, so it is found 
 - **Parity [M]**: ONNX vs PyTorch logits ≤ 7.5e-5, beat times identical, 8 songs. Whole TS pipeline + onnxruntime-node vs
   upstream (soxr + torchaudio): beat F ≥ 0.996, downbeat F ≥ 0.9925, same frame counts. The same with the graph in
   onnxruntime-web WASM (`--wasm`): identical F on every song — the WASM-reduction issue of the separation graph does not
-  bite here — but 18–40 s of model time per song on one thread (vs 2–5 s native); threads unmeasured. Browser (Chromium and WebKit,
+  bite here. **Threads [M, 2026-12-05]**: 40.3 / 19.2 / 11.6 s of model time at 1 / 2 / 4 threads (267 s song; 162 s:
+  25.6 / 12.6 / 7.8 s), same F. The worker now asks `beatAnalysisThreads` (≤ 4, one core left for audio, 1 without
+  isolation) and installs the shared-memory cap (1 GiB, then 768 MiB); a threaded start that fails before its session
+  exists is retried once on one thread in a new worker (ORT fixes the thread count per module instance). The heap is
+  the model's: 610–620 MiB touched at any thread count, arena/mem-pattern/graph-opt make no difference — the same
+  order as the separation graph. `beat-grid.mjs` checks the session's thread count in Chromium and WebKit. Browser (Chromium and WebKit,
   real worker + cache + sha check) on a synthetic 120 BPM song: 120.00 BPM, 41/41 beats on the grid, 11/11 downbeats.
 - **Tracked on the stems' SUM, not the drums stem** (a deliberate deviation from the review): the model was trained on
   mixtures, a song without drums would get nothing, and downbeats need harmony — measured in the browser E2E: with
@@ -143,7 +184,7 @@ from here". The grid is stored as `beats.json` beside the stems, so it is found 
   maps back with `songFrameAt`. Setting/clearing a loop IS a seek (the ring already holds 2 s of what followed); an
   epoch that starts past the loop's end plays on (`loopApplies`). Loops start on tracked downbeats; past the last one
   the final bar length repeats, clamped to the song.
-- **Verified**: 503 tests; `disk-mixer.mjs` Part B now loops 2.0–2.5 s at 1× and 0.75× with the click lane on —
+- **Verified**: 528 tests (503 at PR #38); `disk-mixer.mjs` Part B now loops 2.0–2.5 s at 1× and 0.75× with the click lane on —
   position stays inside, 3–4 wraps in 2 s, 0 underrun — Chromium and WebKit; Part A still 145.6/145.9 dB.
 - Also fixed (Codex on PR #38): the stretched path counted underrun silence as song progress (`#fed += adv`), so a
   storage stall ran the playhead ahead and could end the epoch early. Now `got + (adv - want)`; regression test

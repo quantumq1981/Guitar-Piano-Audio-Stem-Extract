@@ -16,8 +16,8 @@
  * of the OPFS locking rules apply here: terminating this worker cannot leave a
  * file locked.
  */
-import type { BeatTimes, ClickTrack, LoopFrames } from '@stemsplit/core';
-import { MixRing, clickTrack, epochFrames, mixRingLayout, renderClick, songRunAt } from '@stemsplit/core';
+import type { BeatTimes, ClickTrack, CountIn, LoopFrames } from '@stemsplit/core';
+import { MixRing, clickTrack, epochFramesWithLead, mixRingLayout, renderClick, songRunAt } from '@stemsplit/core';
 import { type WavFileSource, wavFileSource } from '../platform/wav-source.ts';
 
 /** Frames read from each stem per pass. 8192 frames is ~186 ms at 44.1 kHz. */
@@ -43,11 +43,19 @@ export interface FeederSeek {
   readonly frame: number;
   /** The loop this epoch plays, or null. Only applies when `frame` is before its end. */
   readonly loop: LoopFrames | null;
+  /** A count-in written ahead of `frame` in this epoch (core `countInFor`), or null. */
+  readonly countIn: CountIn | null;
 }
 /** The beat times for the click lane; null silences it. */
 export interface FeederGrid {
   readonly type: 'grid';
   readonly grid: BeatTimes | null;
+  /**
+   * Whether the song's own beats click. False keeps the lane for a count-in
+   * only: the lane's gain is up for the count-in, so the song part must be
+   * written as silence rather than relying on the gain.
+   */
+  readonly songClick: boolean;
 }
 export interface FeederStop {
   readonly type: 'stop';
@@ -68,10 +76,13 @@ let baseFrame = 0;
 /** Frames written to the ring this epoch (the song frame follows from `songRunAt`). */
 let epochCursor = 0;
 let loop: LoopFrames | null = null;
+/** This epoch's count-in, written before the song; null for none. */
+let countIn: CountIn | null = null;
 let totalFrames = 0;
 let sampleRate = 0;
 let clickLane = -1;
 let click: ClickTrack | null = null;
+let songClick = false;
 let stopped = false;
 /** Bumped by every seek so an in-flight pass knows its reads are stale. */
 let generation = 0;
@@ -104,11 +115,12 @@ async function start(command: FeederStart): Promise<void> {
   baseFrame = Math.max(0, Math.min(startFrame, totalFrames));
   epochCursor = 0;
   loop = null;
+  countIn = null;
   // Frames THIS epoch will deliver, which is what the consumer stops at and
   // prerolls against: the read cursor restarts at zero on every reset, so the
   // song's own length would be wrong for any epoch that does not start at 0.
   // Written before `reset()`, whose epoch store publishes it.
-  ring.totalFrames = epochFrames(baseFrame, totalFrames, loop);
+  ring.totalFrames = epochFramesWithLead(baseFrame, totalFrames, loop, 0);
   ring.reset();
 
   post({ type: 'ready', totalFrames, sampleRate: rate });
@@ -125,22 +137,42 @@ async function pump(): Promise<void> {
     if (!r) return;
 
     const space = r.writableFrames;
+    const lead = countIn?.frames ?? 0;
+    const mine = generation;
+
+    // The count-in: clicks only, the stems silent. Its blocks never cross into
+    // the song, so every block is either all count-in or all song.
+    if (epochCursor < lead) {
+      const frames = Math.min(CHUNK_FRAMES, space, lead - epochCursor);
+      if (frames <= 0) {
+        await sleep(IDLE_MS);
+        continue;
+      }
+      for (let s = 0; s < staging.length; s++) for (const ch of staging[s]!) ch.fill(0, 0, frames);
+      if (clickLane >= 0) {
+        const lane = staging[clickLane]!;
+        renderClick(countIn!.track, sampleRate, epochCursor, frames, lane[0]!);
+        for (let c = 1; c < lane.length; c++) lane[c]!.set(lane[0]!.subarray(0, frames));
+      }
+      epochCursor += r.write(staging, frames);
+      continue;
+    }
+
     // A loop never ends; otherwise the epoch ends with the song. Reads never
     // cross the loop's wrap, so each block is one contiguous run of the song.
-    const plan = songRunAt(baseFrame, epochCursor, loop, Math.min(CHUNK_FRAMES, space));
+    const plan = songRunAt(baseFrame, epochCursor - lead, loop, Math.min(CHUNK_FRAMES, space));
     const frames = Math.min(plan.frames, totalFrames - plan.songFrame);
     if (space <= 0 || frames <= 0) {
       await sleep(IDLE_MS);
       continue;
     }
 
-    const mine = generation;
     const at = plan.songFrame;
     try {
       await Promise.all(sources.map((source, s) => source.read(at, frames, staging[s]!)));
       if (clickLane >= 0) {
         const lane = staging[clickLane]!;
-        if (click) renderClick(click, sampleRate, at, frames, lane[0]!);
+        if (click && songClick) renderClick(click, sampleRate, at, frames, lane[0]!);
         else lane[0]!.fill(0, 0, frames);
         for (let c = 1; c < lane.length; c++) lane[c]!.set(lane[0]!.subarray(0, frames));
       }
@@ -175,7 +207,8 @@ self.onmessage = (event: MessageEvent<FeederCommand>) => {
     baseFrame = Math.max(0, Math.min(Math.trunc(command.frame), totalFrames));
     epochCursor = 0;
     loop = command.loop;
-    r.totalFrames = epochFrames(baseFrame, totalFrames, loop);
+    countIn = command.countIn;
+    r.totalFrames = epochFramesWithLead(baseFrame, totalFrames, loop, countIn?.frames ?? 0);
     // Safe because the player stops the consumer before seeking.
     const epoch = r.reset();
     post({ type: 'seeked', frame: baseFrame, epoch });
@@ -186,6 +219,7 @@ self.onmessage = (event: MessageEvent<FeederCommand>) => {
     // 2 s) plays without the new clicks. Turning the click on is normally done
     // once per song, so a refill seek is not worth the gap it would cost.
     click = command.grid && sampleRate > 0 ? clickTrack(command.grid, sampleRate) : null;
+    songClick = command.songClick;
     return;
   }
   stopped = true;

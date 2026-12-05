@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BeatGrid, LoopSeconds, PeakEnvelope, StemName, StretchSettings } from '@stemsplit/core';
-import { UNITY_STRETCH, STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { PeakEnvelope, StemName } from '@stemsplit/core';
+import { STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemsplit/core';
 import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
 import { useDiskMixer } from '../audio/use-disk-mixer.ts';
+import { usePractice } from '../audio/use-practice.ts';
 import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
+import { opfsBeatGridStore } from '../platform/disk-store.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
 import { BeatControls } from './BeatControls.tsx';
 import { PracticeControls } from './PracticeControls.tsx';
+import { SyncedTransport } from './SyncedTransport.tsx';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
 
 /** Bars across the row. Enough to show structure, few enough to stay cheap to draw. */
@@ -48,8 +51,6 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const [geometry, setGeometry] = useState<Record<string, { frames: number; sampleRate: number }>>({});
   const [channels, setChannels] = useState<Record<string, StemChannelState & { slider: number }>>({});
   const [saveNote, setSaveNote] = useState<string | null>(null);
-  const [stretch, setStretch] = useState<StretchSettings>(UNITY_STRETCH);
-  const [loop, setLoopState] = useState<LoopSeconds | null>(null);
 
   // Identity-stable so the mixer is built once per stored run, not every render.
   const sources = useMemo(
@@ -68,22 +69,12 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
     if (mixer.kind === 'ready') mixer.player.applyMix(channels);
   }, [channels, mixer]);
 
-  // A new player starts at unity; carry the person's choice over to it.
-  useEffect(() => {
-    if (mixer.kind === 'ready') mixer.player.setStretch(stretch);
-  }, [stretch, mixer]);
-
   const player = mixer.kind === 'ready' ? mixer.player : null;
-  const setClick = useCallback((grid: BeatGrid | null, level: number) => player?.setClick(grid, level), [player]);
-  const setLoop = useCallback(
-    (next: LoopSeconds | null) => {
-      if (!player) return;
-      player.setLoop(next);
-      setLoopState(player.loop);
-    },
-    [player],
-  );
+  const practice = usePractice(player);
   const stemFiles = useMemo(() => (complete ? complete.stems.map((s) => s.file) : []), [complete]);
+  // Every waveform has the same bin count and spans the song, so one set of marks serves all rows.
+  const binCount = waves ? (Object.values(waves)[0]?.length ?? 0) : 0;
+  const marks = practice.marksFor(binCount, clock.duration);
 
   useEffect(() => () => audio.current?.pause(), []);
 
@@ -194,46 +185,20 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
         </Notice>
       )}
 
-      {synced ? (
-        <div className="transport card">
-          <button
-            type="button"
-            className="transport__play"
-            aria-label={clock.playing ? 'Pause' : 'Play all stems'}
-            onClick={() => {
-              if (mixer.kind !== 'ready') return;
-              if (clock.playing) mixer.player.pause();
-              else void mixer.player.play();
-            }}
-          >
-            <Icon name={clock.playing ? 'pause' : 'play'} size={22} />
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={clock.duration || 1}
-            step={0.1}
-            value={Math.min(clock.position, clock.duration || 1)}
-            aria-label="Position"
-            onChange={(e) => {
-              if (mixer.kind !== 'ready') return;
-              const to = Number(e.target.value);
-              // Dragging out of the loop means leaving it; the card must not keep saying "Looping".
-              if (loop && (to < loop.startSec || to >= loop.endSec)) {
-                mixer.player.setLoop(null);
-                setLoopState(null);
-              }
-              mixer.player.seek(to);
-            }}
-          />
-          <span className="time">
-            {formatClock(clock.position)} / {formatClock(clock.duration)}
-          </span>
-        </div>
-      ) : null}
-      {synced && <PracticeControls value={stretch} status={clock.stretchStatus} onChange={setStretch} />}
-      {synced && (
-        <BeatControls files={stemFiles} duration={clock.duration} position={clock.position} loop={loop} onClick={setClick} onLoop={setLoop} />
+      {player && <SyncedTransport player={player} clock={clock} practice={practice} />}
+      {player && <PracticeControls value={practice.stretch} status={clock.stretchStatus} onChange={practice.setStretch} />}
+      {player && (
+        <BeatControls
+          files={stemFiles}
+          sampleRate={player.sampleRate}
+          store={opfsBeatGridStore}
+          duration={clock.duration}
+          position={clock.position}
+          loop={practice.loop}
+          onClick={practice.setClick}
+          onCountIn={practice.setCountIn}
+          onLoop={practice.setLoop}
+        />
       )}
       {synced ? null : (
         <audio
@@ -318,7 +283,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
                 )}
                 <div className={waves?.[stem] ? 'stem-row__wave' : 'stem-row__wave stem-row__wave--loading'}>
                   {waves?.[stem] && (
-                    <Waveform bins={waves[stem]!} color={color} {...(progress === null ? {} : { progress })} />
+                    <Waveform bins={waves[stem]!} color={color} {...(progress === null ? {} : { progress })} {...(marks ? { marks } : {})} />
                   )}
                 </div>
               </div>

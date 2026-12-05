@@ -3,7 +3,7 @@
  * No state and no browser APIs beyond rendering.
  */
 import type { ReactNode } from 'react';
-import type { StemName } from '@stemsplit/core';
+import type { StemName, WaveformMarks } from '@stemsplit/core';
 import { STEM_LABELS } from '@stemsplit/core';
 
 /** One colour per stem. They differ in lightness as well as hue, and every use carries the stem's name too. */
@@ -135,11 +135,13 @@ export function Notice({ tone, icon, title, children }: { tone: 'info' | 'proble
  * stem and the transport reports the position, so this carries no information of
  * its own and stays out of the accessibility tree.
  */
-export function Waveform({ bins, color, progress }: { bins: Float32Array; color: string; progress?: number }) {
+export function Waveform({ bins, color, progress, marks }: { bins: Float32Array; color: string; progress?: number; marks?: WaveformMarks }) {
   if (bins.length === 0) return null;
   const played = progress === undefined ? null : Math.min(1, Math.max(0, progress)) * bins.length;
   return (
     <svg className="wave" viewBox={`0 0 ${bins.length} 2`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      {/* Behind the bars: the loop's span. Positions come from core waveformMarks, in bin units. */}
+      {marks?.loop && <rect className="wave__loop" x={marks.loop.x} y={0} width={marks.loop.width} height={2} />}
       {Array.from(bins, (v, i) => {
         // Floor at a hairline so silence still reads as a centre line, not a gap.
         const h = Math.max(0.03, Math.min(1, v));
@@ -155,6 +157,10 @@ export function Waveform({ bins, color, progress }: { bins: Float32Array; color:
           />
         );
       })}
+      {/* Bar lines on top, 1 px whatever the stretch (the SVG is not uniformly scaled). */}
+      {marks?.bars.map((x, i) => (
+        <line key={`bar${i}`} className="wave__bar" x1={x} x2={x} y1={0} y2={2} vectorEffect="non-scaling-stroke" />
+      ))}
     </svg>
   );
 }

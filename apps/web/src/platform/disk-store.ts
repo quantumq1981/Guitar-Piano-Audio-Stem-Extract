@@ -19,6 +19,7 @@ import {
   storedStem,
 } from '@stemsplit/core';
 import { DEVICE_RUN_DIRECTORY } from '../inference/device-run-protocol.ts';
+import type { BeatGridStore } from '../audio/beat-grid-store.ts';
 
 export interface StoredStemFile {
   readonly stem: StemName;
@@ -151,3 +152,9 @@ export async function writeStoredBeatGrid(grid: BeatGrid): Promise<void> {
     await writable.close();
   }
 }
+
+/** The stored run's grid, kept in OPFS beside its stems. */
+export const opfsBeatGridStore: BeatGridStore = {
+  read: (durationSec) => readStoredBeatGrid(durationSec).catch(() => null),
+  write: (grid) => writeStoredBeatGrid(grid),
+};

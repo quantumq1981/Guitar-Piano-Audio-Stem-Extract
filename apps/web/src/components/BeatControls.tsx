@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BeatGrid, LoopSeconds } from '@stemsplit/core';
-import { BEAT_MODEL, beatSummary, loopForBars, loopLabel } from '@stemsplit/core';
+import { BEAT_MODEL, BEAT_SAMPLE_RATE, beatSummary, loopForBars, loopLabel } from '@stemsplit/core';
+import type { BeatGridStore } from '../audio/beat-grid-store.ts';
 import { runBeatAnalysis } from '../inference/beat-analysis-protocol.ts';
-import { readStoredBeatGrid, writeStoredBeatGrid } from '../platform/disk-store.ts';
 import { mb } from './ui.tsx';
 
 /** Bars offered for a loop. A phrase is usually 2, 4 or 8 bars; 1 is for a hard lick. */
@@ -20,12 +20,15 @@ type Analysis =
  *
  * The beats are found on request, not automatically: it downloads a 10.5 MB
  * model once, which nobody should pay on a phone without asking for it. The
- * result is stored beside the stems (`beats.json`), so it is found once per
- * song and goes away with the stems.
+ * result is kept by `store`: beside stored stems (`beats.json`, found once per
+ * song, deleted with them), or with the player for stems held in memory.
  */
-export function BeatControls({ files, duration, position, loop, onClick, onCountIn, onLoop }: {
-  /** The stored stem WAVs; their sum is the song. */
+export function BeatControls({ files, sampleRate, store, duration, position, loop, onClick, onCountIn, onLoop }: {
+  /** The stem WAVs (stored or in memory); their sum is the song. */
   files: readonly Blob[];
+  /** The stems' rate: the beat model is fed 44.1 kHz halved, and nothing else. */
+  sampleRate: number;
+  store: BeatGridStore;
   duration: number;
   position: number;
   loop: LoopSeconds | null;
@@ -44,7 +47,8 @@ export function BeatControls({ files, duration, position, loop, onClick, onCount
   useEffect(() => {
     let live = true;
     setAnalysis({ kind: 'checking' });
-    void readStoredBeatGrid(duration)
+    void store
+      .read(duration)
       .catch(() => null)
       .then((grid) => {
         if (live) setAnalysis(grid ? { kind: 'ready', grid } : { kind: 'none' });
@@ -53,7 +57,7 @@ export function BeatControls({ files, duration, position, loop, onClick, onCount
       live = false;
       cancel.current?.();
     };
-  }, [files, duration]);
+  }, [files, duration, store]);
 
   const grid = analysis.kind === 'ready' ? analysis.grid : null;
   useEffect(() => onClick(grid, clickOn ? level : 0), [grid, clickOn, level, onClick]);
@@ -75,7 +79,7 @@ export function BeatControls({ files, duration, position, loop, onClick, onCount
         cancel.current = null;
         setAnalysis({ kind: 'ready', grid: found });
         // Keeping it is a convenience: if storage refuses, the grid still works for this visit.
-        await writeStoredBeatGrid(found).catch(() => undefined);
+        await store.write(found).catch(() => undefined);
       },
       (error: unknown) => {
         cancel.current = null;
@@ -87,6 +91,22 @@ export function BeatControls({ files, duration, position, loop, onClick, onCount
   };
 
   if (analysis.kind === 'checking') return null;
+
+  // Said before anything is downloaded: the beat model only takes 44.1 kHz
+  // (core analyseBeats), and stems decoded at a 48 kHz device's rate are not.
+  if (analysis.kind !== 'ready' && sampleRate !== 2 * BEAT_SAMPLE_RATE) {
+    return (
+      <div className="beats card" aria-label="Beat grid">
+        <div className="beats__head">
+          <span className="practice__label">Beats</span>
+        </div>
+        <p className="practice__note">
+          Finding the beats needs stems at 44.1 kHz; these play at {(sampleRate / 1000).toFixed(1)} kHz, so the click, count-in and bar loops
+          are not available for them.
+        </p>
+      </div>
+    );
+  }
 
   if (analysis.kind !== 'ready') {
     return (

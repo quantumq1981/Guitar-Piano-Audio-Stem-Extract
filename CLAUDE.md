@@ -105,7 +105,7 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-05, latest) — beat grid, click and bar loops (review item #9)
+## Status (2026-12-05, latest) — beat grid, click and bar loops (review item #9), now in both mixers
 
 The from-disk mixer gains a **Beats** card under the tempo card (`components/BeatControls.tsx`): "Find the beats"
 (explicit, because it downloads 10.5 MB once), then BPM and meter, a click with its own level, and "loop 1/2/4/8 bars
@@ -122,6 +122,21 @@ cannot tell the two apart. E2E Part B taps the output with an AnalyserNode: audi
 silent at level 0 (re-checked by injecting "count-in gain follows the click"). Two measurement traps found there, not
 product bugs: the analyser's 46 ms window still holds pre-pause audio for the first ~75 ms, and at 0.5× the
 stretcher's window pre-rings the song's first onset ~25 ms before the count-in ends (0.144).
+**In-memory mixer gets the practice tools [2026-12-05]**: `StemMixer` (server stems, desktop device runs) now runs
+the same `DiskStemPlayer` engine as stored stems, fed from float32 WAV Blobs encoded from the StemPlayer's buffers
+(`wavFileSource` reads them by slice like OPFS files), so tempo/key, beats, click, count-in, loops and bar lines are
+one implementation on both screens. Cost: a second copy of the audio [E: ~508 MB for six 4-min stems], desktop only
+(phones are on the disk path). The StemPlayer is paused once the synced engine is ready and only renders if it cannot
+start (then the old transport and a one-line note). Shared pieces: `audio/use-practice.ts` (stretch, loop, seek that
+drops a loop it leaves, click, count-in, marks), `components/SyncedTransport.tsx`, `audio/beat-grid-store.ts`
+(`opfsBeatGridStore` beside stored stems; `memoryBeatGridStore` per player, NOT written into OPFS, where a stray file
+in the run directory would read as an unfinished run). Beat finding needs 44.1 kHz stems; server stems are decoded at
+the context rate, so on a 48 kHz device the card says so instead of offering the button. E2E
+`scripts/e2e/stem-mixer.mjs` drives the real component over a real StemPlayer (dev-server harness
+`apps/web/e2e/stem-mixer.html`, the model served by `page.route` in place of the Pages URL): one engine at a time,
+0.50 s/s at 50 %, 120 BPM found, bar lines, a 2-bar loop stays inside, count-in holds 2 s — Chromium and WebKit.
+Trap: Playwright's `fill('0')` on a range input does not fire React's `onChange` (`fill('0.1')` does; a real click at
+the left edge does) — the script sets the value through the native setter instead.
 **Bar lines on the waveforms [2026-12-05]**: core `waveformMarks` places a line per bar in bin units, thinned to every
 2nd/4th/8th… bar until lines are ≥ 8 of the 160 bins apart (~7 px on a 140 px phone row; 4 bins read as a texture in
 the screenshot), plus the loop's span. `StoredStems` keeps the grid it gets from `BeatControls` and draws both on every
@@ -164,7 +179,7 @@ checks positions, the loop span and its removal (Chromium and WebKit, `--shot` f
   maps back with `songFrameAt`. Setting/clearing a loop IS a seek (the ring already holds 2 s of what followed); an
   epoch that starts past the loop's end plays on (`loopApplies`). Loops start on tracked downbeats; past the last one
   the final bar length repeats, clamped to the song.
-- **Verified**: 503 tests; `disk-mixer.mjs` Part B now loops 2.0–2.5 s at 1× and 0.75× with the click lane on —
+- **Verified**: 528 tests (503 at PR #38); `disk-mixer.mjs` Part B now loops 2.0–2.5 s at 1× and 0.75× with the click lane on —
   position stays inside, 3–4 wraps in 2 s, 0 underrun — Chromium and WebKit; Part A still 145.6/145.9 dB.
 - Also fixed (Codex on PR #38): the stretched path counted underrun silence as song progress (`#fed += adv`), so a
   storage stall ran the playhead ahead and could end the epoch early. Now `got + (adv - want)`; regression test

@@ -115,9 +115,10 @@ from here". The grid is stored as `beats.json` beside the stems, so it is found 
 - **Model**: Beat This! `small0` (MIT code and weights), exported by `scripts/beat_this_onnx.py` from a sha256-pinned
   checkpoint (TorchScript exporter: torch 2.15's dynamo exporter fails on it), opset 17, dynamic time axis. Pinned as
   `BEAT_MODEL` (`models/beat-model.ts`, 10 499 466 bytes, sha `f51d84d4…d73f0`), byte-deterministic across re-exports
-  here, rebuilt in `pages.yml`. That step is `continue-on-error`: determinism is proven on ONE x86-64 machine only, so a
-  mismatch drops this file (the card then reports the download failure) instead of blocking the whole site. If the first
-  deploy shows that step red, the export is not portable and the file needs another hosting decision (owner's call).
+  here, rebuilt in `pages.yml`. **Portable [M, 2026-12-05]**: the first Pages deploy after PR #38 (run 47526636535)
+  rebuilt it on a GitHub runner byte-identical to the pin, and Pages serves it (10 499 466 bytes, sha verified by
+  download). The step stays `continue-on-error`, so a future toolchain drift drops only this file (the card reports the
+  download failure) instead of blocking the whole site.
   small0 over final0 [M]: 10.5 vs 83.1 MB, same median tempo on all eight songs, beat F 0.906–1.000 between them.
 - **Split of work** (the graph is the only part needing a runtime): core `dsp/log-mel.ts` (torchaudio-exact log-mel:
   Slaney mel, no area norm, `normalized="frame_length"`, reflect centre pad, `log1p(1000x)`; matches torchaudio to

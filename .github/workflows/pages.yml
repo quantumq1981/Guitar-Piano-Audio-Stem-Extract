@@ -77,6 +77,30 @@ jobs:
           sha256sum --check /tmp/stage4-build/SHA256SUMS
           cp /tmp/stage4-build/candidate-memory.onnx /tmp/stage4-build/candidate-memory.onnx.data apps/web/dist/models/
 
+      # Beat tracker (Beat This! small0, MIT code and weights) for the beat grid, click and loop.
+      # Exported from a sha256-pinned checkpoint with pinned versions; the file must match
+      # BEAT_MODEL in packages/core/src/models/beat-model.ts. Byte determinism is measured on one
+      # x86-64 machine only, so a mismatch here drops THIS file (the app then says the beat
+      # tracker is unavailable) instead of blocking the whole site's deploy; it shows as a
+      # failed step with an annotation.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Generate verified beat model
+        continue-on-error: true
+        run: |
+          python -m venv /tmp/beats
+          /tmp/beats/bin/pip install -q torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
+          /tmp/beats/bin/pip install -q numpy==2.5.5 onnx==1.23.2 onnxruntime==1.32.0 onnxscript==0.7.2 einops==0.8.2 rotary-embedding-torch==0.9.2 soxr==1.2.0 beat-this==1.1.0
+          /tmp/beats/bin/python scripts/beat_this_onnx.py --model small0 --out /tmp/beats-build/beat_this-small0.onnx --cache /tmp/beats-cache
+          node --input-type=module -e "import('./packages/core/src/models/beat-model.ts').then(({ BEAT_MODEL: m }) => console.log(m.sha256 + '  /tmp/beats-build/beat_this-small0.onnx'))" > /tmp/beats-build/SHA256SUMS
+          if sha256sum --check /tmp/beats-build/SHA256SUMS; then
+            cp /tmp/beats-build/beat_this-small0.onnx apps/web/dist/models/
+          else
+            echo "::error title=Beat model not deployed::rebuilt beat_this-small0.onnx does not match the pinned sha256"
+            exit 1
+          fi
+
       - name: Disable Jekyll
         run: touch apps/web/dist/.nojekyll
 

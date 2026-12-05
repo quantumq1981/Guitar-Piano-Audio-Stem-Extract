@@ -21,6 +21,10 @@ if (new URLSearchParams(location.search).has('debug')) {
   void import('./audio/disk-stem-player.ts').then(({ DiskStemPlayer, diskMixerSupported }) => {
     (globalThis as { __stemsplitDiskMixer?: unknown }).__stemsplitDiskMixer = { DiskStemPlayer, diskMixerSupported };
   });
+  // scripts/e2e/beat-grid.mjs: the real beat worker over stems it writes itself.
+  void import('./inference/beat-analysis-protocol.ts').then(({ runBeatAnalysis }) => {
+    (globalThis as { __stemsplitBeats?: unknown }).__stemsplitBeats = { runBeatAnalysis };
+  });
 }
 
 /**

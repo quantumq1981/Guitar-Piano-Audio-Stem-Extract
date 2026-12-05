@@ -16,7 +16,8 @@
  * of the OPFS locking rules apply here: terminating this worker cannot leave a
  * file locked.
  */
-import { MixRing, mixRingLayout } from '@stemsplit/core';
+import type { BeatTimes, ClickTrack, LoopFrames } from '@stemsplit/core';
+import { MixRing, clickTrack, epochFrames, mixRingLayout, renderClick, songRunAt } from '@stemsplit/core';
 import { type WavFileSource, wavFileSource } from '../platform/wav-source.ts';
 
 /** Frames read from each stem per pass. 8192 frames is ~186 ms at 44.1 kHz. */
@@ -31,15 +32,27 @@ export interface FeederStart {
   readonly channels: number;
   readonly capacityFrames: number;
   readonly startFrame: number;
+  /**
+   * When true the ring has one lane more than there are files: the click,
+   * rendered here from the beat times (silent until a grid arrives).
+   */
+  readonly clickLane: boolean;
 }
 export interface FeederSeek {
   readonly type: 'seek';
   readonly frame: number;
+  /** The loop this epoch plays, or null. Only applies when `frame` is before its end. */
+  readonly loop: LoopFrames | null;
+}
+/** The beat times for the click lane; null silences it. */
+export interface FeederGrid {
+  readonly type: 'grid';
+  readonly grid: BeatTimes | null;
 }
 export interface FeederStop {
   readonly type: 'stop';
 }
-export type FeederCommand = FeederStart | FeederSeek | FeederStop;
+export type FeederCommand = FeederStart | FeederSeek | FeederGrid | FeederStop;
 
 export type FeederEvent =
   | { readonly type: 'ready'; readonly totalFrames: number; readonly sampleRate: number }
@@ -50,8 +63,15 @@ let ring: MixRing | null = null;
 let sources: WavFileSource[] = [];
 /** `staging[stem][channel]`, reused every pass so the loop allocates nothing. */
 let staging: Float32Array[][] = [];
-let cursor = 0;
+/** Song frame this epoch started at. */
+let baseFrame = 0;
+/** Frames written to the ring this epoch (the song frame follows from `songRunAt`). */
+let epochCursor = 0;
+let loop: LoopFrames | null = null;
 let totalFrames = 0;
+let sampleRate = 0;
+let clickLane = -1;
+let click: ClickTrack | null = null;
 let stopped = false;
 /** Bumped by every seek so an in-flight pass knows its reads are stale. */
 let generation = 0;
@@ -61,6 +81,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function start(command: FeederStart): Promise<void> {
   const { buffer, files, channels, capacityFrames, startFrame } = command;
+  const lanes = files.length + (command.clickLane ? 1 : 0);
+  clickLane = command.clickLane ? files.length : -1;
   if (files.length === 0) throw new Error('No stems to play');
 
   sources = await Promise.all(files.map((file) => wavFileSource(file)));
@@ -73,17 +95,20 @@ async function start(command: FeederStart): Promise<void> {
   // A short stem pads with silence (wavFileSource does that), so the longest
   // stem sets the length of the song.
   totalFrames = sources.reduce((max, s) => Math.max(max, s.totalFrames), 0);
+  sampleRate = rate;
 
-  ring = new MixRing(buffer, mixRingLayout(files.length, channels, capacityFrames));
-  staging = Array.from({ length: files.length }, () =>
+  ring = new MixRing(buffer, mixRingLayout(lanes, channels, capacityFrames));
+  staging = Array.from({ length: lanes }, () =>
     Array.from({ length: channels }, () => new Float32Array(CHUNK_FRAMES)),
   );
-  cursor = Math.max(0, Math.min(startFrame, totalFrames));
+  baseFrame = Math.max(0, Math.min(startFrame, totalFrames));
+  epochCursor = 0;
+  loop = null;
   // Frames THIS epoch will deliver, which is what the consumer stops at and
   // prerolls against: the read cursor restarts at zero on every reset, so the
   // song's own length would be wrong for any epoch that does not start at 0.
   // Written before `reset()`, whose epoch store publishes it.
-  ring.totalFrames = totalFrames - cursor;
+  ring.totalFrames = epochFrames(baseFrame, totalFrames, loop);
   ring.reset();
 
   post({ type: 'ready', totalFrames, sampleRate: rate });
@@ -100,16 +125,25 @@ async function pump(): Promise<void> {
     if (!r) return;
 
     const space = r.writableFrames;
-    if (space <= 0 || cursor >= totalFrames) {
+    // A loop never ends; otherwise the epoch ends with the song. Reads never
+    // cross the loop's wrap, so each block is one contiguous run of the song.
+    const plan = songRunAt(baseFrame, epochCursor, loop, Math.min(CHUNK_FRAMES, space));
+    const frames = Math.min(plan.frames, totalFrames - plan.songFrame);
+    if (space <= 0 || frames <= 0) {
       await sleep(IDLE_MS);
       continue;
     }
 
     const mine = generation;
-    const frames = Math.min(CHUNK_FRAMES, space, totalFrames - cursor);
-    const at = cursor;
+    const at = plan.songFrame;
     try {
       await Promise.all(sources.map((source, s) => source.read(at, frames, staging[s]!)));
+      if (clickLane >= 0) {
+        const lane = staging[clickLane]!;
+        if (click) renderClick(click, sampleRate, at, frames, lane[0]!);
+        else lane[0]!.fill(0, 0, frames);
+        for (let c = 1; c < lane.length; c++) lane[c]!.set(lane[0]!.subarray(0, frames));
+      }
     } catch (error) {
       post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
       return;
@@ -122,7 +156,7 @@ async function pump(): Promise<void> {
     // Takes everything unless the consumer shrank the space, which it cannot:
     // reading only ever frees space. A partial write is still handled, by
     // leaving the cursor where the ring actually got to.
-    cursor += r.write(staging, frames);
+    epochCursor += r.write(staging, frames);
   }
 }
 
@@ -138,11 +172,20 @@ self.onmessage = (event: MessageEvent<FeederCommand>) => {
     const r = ring;
     if (!r) return;
     generation++;
-    cursor = Math.max(0, Math.min(Math.trunc(command.frame), totalFrames));
-    r.totalFrames = totalFrames - cursor;
+    baseFrame = Math.max(0, Math.min(Math.trunc(command.frame), totalFrames));
+    epochCursor = 0;
+    loop = command.loop;
+    r.totalFrames = epochFrames(baseFrame, totalFrames, loop);
     // Safe because the player stops the consumer before seeking.
     const epoch = r.reset();
-    post({ type: 'seeked', frame: cursor, epoch });
+    post({ type: 'seeked', frame: baseFrame, epoch });
+    return;
+  }
+  if (command.type === 'grid') {
+    // Takes effect from the next block: what is already in the ring (at most
+    // 2 s) plays without the new clicks. Turning the click on is normally done
+    // once per song, so a refill seek is not worth the gap it would cost.
+    click = command.grid && sampleRate > 0 ? clickTrack(command.grid, sampleRate) : null;
     return;
   }
   stopped = true;

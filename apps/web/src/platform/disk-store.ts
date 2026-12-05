@@ -3,14 +3,16 @@
  * (finished stems, a stopped run that can resume, or leftovers that cannot), and deleting it. Reads only headers and
  * sizes; the stem Files are disk-backed, so playing or sharing them does not copy them into memory.
  */
-import type { StemName } from '@stemsplit/core';
+import type { BeatGrid, StemName } from '@stemsplit/core';
 import {
+  BEAT_MODEL,
   PRIMARY_SEPARATION_MODEL,
   RUN_INPUT_FILE,
   RUN_MANIFEST_FILE,
   WAV_HEADER_BYTES,
   decideResume,
   isStemName,
+  parseBeatGrid,
   parseStoredManifest,
   isRunManifest,
   resumeExpectationFor,
@@ -112,4 +114,40 @@ export async function deleteDeviceRun(): Promise<number> {
     if (!(err instanceof DOMException && err.name === 'NotFoundError')) throw err;
   });
   return before?.bytes ?? 0;
+}
+
+/** The beat grid of the stored stems, beside them so it is deleted with them (and by a new run). */
+export const BEAT_GRID_FILE = 'beats.json';
+
+/**
+ * The stored beat grid, or null when there is none, it is malformed, it came
+ * from another beat model, or it was computed for a song of a different
+ * length (which can only mean different stems).
+ */
+export async function readStoredBeatGrid(durationSec: number): Promise<BeatGrid | null> {
+  const dir = await runDirectory();
+  if (!dir) return null;
+  const file = await fileIn(dir, BEAT_GRID_FILE);
+  if (!file || file === LOCKED) return null;
+  let json: unknown;
+  try {
+    json = JSON.parse(await file.text());
+  } catch {
+    return null;
+  }
+  const grid = parseBeatGrid(json, BEAT_MODEL.sha256);
+  // One frame of slack at 44.1 kHz is 23 µs; 10 ms is generous and still rejects any other song.
+  return grid && Math.abs(grid.durationSec - durationSec) < 0.01 ? grid : null;
+}
+
+export async function writeStoredBeatGrid(grid: BeatGrid): Promise<void> {
+  const dir = await runDirectory();
+  if (!dir) throw new Error('The stored run is gone');
+  const handle = await dir.getFileHandle(BEAT_GRID_FILE, { create: true });
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(JSON.stringify(grid));
+  } finally {
+    await writable.close();
+  }
 }

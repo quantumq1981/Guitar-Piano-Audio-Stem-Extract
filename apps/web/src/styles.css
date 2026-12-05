@@ -249,3 +249,13 @@ input[type='range'] { width: 100%; min-height: 28px; accent-color: var(--accent)
 .practice__foot { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
 .practice__note { color: var(--muted); font-size: 0.85rem; margin: 0; }
 .practice__reset { font-size: 0.9rem; padding: 0 14px; }
+
+/* Beat grid, click and bar loops (from-disk mixer). */
+.beats { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.beats__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.beats .practice__row { grid-template-columns: 72px 1fr; }
+.beats .practice__label { display: inline-flex; align-items: center; gap: 6px; }
+.beats .practice__label input[type='checkbox'] { width: 20px; height: 20px; }
+.beats progress { width: 100%; }
+.beats__loops { display: flex; gap: 8px; }
+.beats__loops .toggle { flex: 1; }

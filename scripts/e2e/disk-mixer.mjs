@@ -395,7 +395,35 @@ const realtime = await page.evaluate(
     const stretchedEnd = player.ended;
     const underrunStretchedEnd = player.underrunFrames;
     player.pause();
+
+    // Beat grid: a click on a 120 BPM grid and a 0.5 s loop, at unity and at
+    // 0.75x. The wrap is the feeder's, not a seek, so the position must stay in
+    // [2.0, 2.5) and come back round without a dropout or an end.
+    const beats = Array.from({ length: 12 }, (_, i) => i * 0.5);
+    player.setClick({ beats, downbeats: beats.filter((_, i) => i % 4 === 0) }, 0.5);
+    const loopRun = async (rate) => {
+      player.setStretch({ rate, semitones: 0 });
+      player.setLoop({ startSec: 2, endSec: 2.5 });
+      await player.play();
+      await new Promise((r) => setTimeout(r, 300));
+      const before = player.underrunFrames;
+      const seen = [];
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        seen.push(player.position);
+      }
+      const wraps = seen.filter((t, i) => i > 0 && t < seen[i - 1] - 0.2).length;
+      const out = { rate, min: Math.min(...seen), max: Math.max(...seen), wraps, ended: player.ended, underrun: player.underrunFrames - before, loop: player.loop };
+      player.pause();
+      return out;
+    };
+    const loops = [await loopRun(1), await loopRun(0.75)];
+    player.setLoop(null);
+    const loopCleared = player.loop === null;
+    player.setClick(null, 0);
     const result = {
+      loops,
+      loopCleared,
       stretchStatus,
       stretchSpeed,
       underrunStretched,
@@ -462,6 +490,13 @@ check(Math.abs(realtime.justAfterUnity - realtime.beforeUnity) < 0.05, 'switchin
 check(realtime.afterUnity > realtime.justAfterUnity + 0.15, `and playback carries on at full speed (${realtime.afterUnity.toFixed(3)} s)`);
 check(realtime.stretchedEnd && realtime.underrunStretchedEnd === 0, `a stretched tail drains and ends cleanly (ended ${realtime.stretchedEnd}, underrun ${realtime.underrunStretchedEnd})`);
 
+for (const l of realtime.loops) {
+  console.log(`  loop 2.0–2.5 s at ${l.rate}x: position ${l.min.toFixed(3)}–${l.max.toFixed(3)} s, ${l.wraps} wraps, underrun ${l.underrun}`);
+  check(l.min >= 1.99 && l.max < 2.51, `the playhead stays inside the loop at ${l.rate}x`);
+  check(l.wraps >= 2 && !l.ended, `the loop wraps (${l.wraps} times in 2 s) and never ends at ${l.rate}x`);
+  check(l.underrun === 0, `the wrap is gapless: no dropout with the click lane on at ${l.rate}x (${l.underrun} frames)`);
+}
+check(realtime.loopCleared, 'stop looping clears the loop');
 
 // ---------------------------------------------------------------- Part C -----
 // The same path a person takes: the diagnostics card, which is also how a

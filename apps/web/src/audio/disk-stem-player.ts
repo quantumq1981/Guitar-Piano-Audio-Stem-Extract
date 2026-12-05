@@ -19,7 +19,7 @@
  * 44.1 kHz stem through a 48 kHz context would run it 8.8% fast and sharp.
  * Callers fall back to the one-stem-at-a-time path instead.
  */
-import type { StemName, StretchSettings } from '@stemsplit/core';
+import type { BeatTimes, LoopFrames, LoopSeconds, StemName, StretchSettings } from '@stemsplit/core';
 import {
   MixRing,
   STRETCH_PARAMS_BYTES,
@@ -27,10 +27,13 @@ import {
   STRETCH_STATUS_READY,
   StretchParams,
   UNITY_STRETCH,
+  loopApplies,
+  loopFramesOf,
   mixRingLayout,
   normaliseStretch,
   playheadFrame,
   stretchBusOf,
+  songFrameAt,
   stretchEngaged,
 } from '@stemsplit/core';
 import mixerWorkletUrl from './mixer.worklet.ts?worker&url';
@@ -102,6 +105,10 @@ export class DiskStemPlayer {
    */
   #epoch: number;
   #stretch: StretchSettings = UNITY_STRETCH;
+  /** The loop in force, or null. An epoch plays it only when it starts before the loop's end. */
+  #loop: LoopFrames | null = null;
+  /** Ring lane of the click: the one after the last stem. */
+  readonly #clickLane: number;
   #closed = false;
 
   private constructor(args: {
@@ -123,6 +130,8 @@ export class DiskStemPlayer {
     this.#totalFrames = args.totalFrames;
     this.#params = args.params;
     this.#epoch = args.ring.epoch;
+    this.#clickLane = args.stems.length;
+    this.#ring.gains[this.#clickLane] = 0;
   }
 
   static async create(sources: readonly DiskStemSource[]): Promise<DiskStemPlayer> {
@@ -167,7 +176,11 @@ export class DiskStemPlayer {
     }
 
     const capacityFrames = Math.ceil(RING_SECONDS * sampleRate);
-    const layout = mixRingLayout(sources.length, CHANNELS, capacityFrames);
+    // One lane per stem plus the click, which is silent until a beat grid and
+    // a click volume are set. 0.7 MB more ring for a lane that costs nothing
+    // when unused, against re-creating the whole player to add it later.
+    const lanes = sources.length + 1;
+    const layout = mixRingLayout(lanes, CHANNELS, capacityFrames);
     const buffer = new SharedArrayBuffer(layout.totalBytes);
     const ring = new MixRing(buffer, layout);
     ring.gains.fill(1);
@@ -190,12 +203,12 @@ export class DiskStemPlayer {
       // its first render quantum rather than one message later.
       processorOptions: {
         buffer,
-        stems: sources.length,
+        stems: lanes,
         channels: CHANNELS,
         capacityFrames,
         prerollFrames: Math.ceil(PREROLL_SECONDS * sampleRate),
         stretchBuffer,
-        buses: sources.map((s) => stretchBusOf(s.stem)),
+        buses: [...sources.map((s) => stretchBusOf(s.stem)), stretchBusOf('click')],
       },
     });
     node.connect(ctx.destination);
@@ -215,6 +228,7 @@ export class DiskStemPlayer {
       channels: CHANNELS,
       capacityFrames,
       startFrame: 0,
+      clickLane: true,
     };
     worker.postMessage(start);
 
@@ -251,7 +265,13 @@ export class DiskStemPlayer {
    * only place the result is turned into a position.
    */
   get position(): number {
-    return playheadFrame(this.#baseFrame, this.#params.heardFor(this.#epoch), this.#totalFrames) / this.sampleRate;
+    return this.#positionFrame() / this.sampleRate;
+  }
+
+  #positionFrame(): number {
+    const report = this.#params.heardFor(this.#epoch);
+    if (!loopApplies(this.#baseFrame, this.#loop)) return playheadFrame(this.#baseFrame, report, this.#totalFrames);
+    return songFrameAt(this.#baseFrame, Math.max(0, report?.heard ?? 0), this.#loop);
   }
 
   get playing(): boolean {
@@ -259,6 +279,7 @@ export class DiskStemPlayer {
   }
 
   get ended(): boolean {
+    if (loopApplies(this.#baseFrame, this.#loop)) return false;
     if (this.#baseFrame >= this.#totalFrames) return true;
     return this.#params.heardFor(this.#epoch)?.done ?? false;
   }
@@ -350,9 +371,42 @@ export class DiskStemPlayer {
     this.#baseFrame = frame;
     // The feeder resets the ring exactly once per seek command.
     this.#epoch += 1;
-    const command: FeederCommand = { type: 'seek', frame };
+    const command: FeederCommand = { type: 'seek', frame, loop: this.#loop };
     this.#worker.postMessage(command);
     if (wasPlaying) this.#ring.playing = true;
+  }
+
+  /** The loop in force, in seconds, or null. */
+  get loop(): LoopSeconds | null {
+    return this.#loop ? { startSec: this.#loop.start / this.sampleRate, endSec: this.#loop.end / this.sampleRate } : null;
+  }
+
+  /**
+   * Loops [start, end) until cleared. The wrap itself is sample-accurate and
+   * gapless (the feeder writes the loop into the ring endlessly, core
+   * `songRunAt`); setting or clearing it is a seek, because the ring already
+   * holds up to 2 s of what would have followed. Outside the loop the playhead
+   * jumps to its start, inside it stays where it is.
+   */
+  setLoop(loop: LoopSeconds | null): void {
+    if (this.#closed) return;
+    const at = this.#positionFrame();
+    this.#loop = loop ? loopFramesOf(loop, this.sampleRate, this.#totalFrames) : null;
+    const l = this.#loop;
+    const target = l && (at < l.start || at >= l.end) ? l.start : at;
+    this.seek(target / this.sampleRate);
+  }
+
+  /**
+   * The click: beat times to place it, and its level (0 silences it). The
+   * click follows the tracked beats, so it drifts with the band; it is on the
+   * unpitched bus, so it follows tempo changes and is never transposed.
+   */
+  setClick(grid: BeatTimes | null, gain: number): void {
+    if (this.#closed) return;
+    const command: FeederCommand = { type: 'grid', grid };
+    this.#worker.postMessage(command);
+    this.#ring.gains[this.#clickLane] = grid && Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0;
   }
 
   /** Applies faders, solo and mute, resolved by the same pure logic as the UI. */

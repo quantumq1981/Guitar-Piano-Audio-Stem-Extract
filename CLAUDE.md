@@ -24,7 +24,7 @@
 - Re-vendor / verify the tempo stretcher: `node scripts/vendor-signalsmith.mjs [--check]` (sha-pinned npm release)
 - Beat model (export + parity + fixtures): `python scripts/beat_this_onnx.py --model small0 --out <file> [--audio <songs>…] [--fixtures packages/core/test/fixtures] [--reference-out <ref.json>]`
   (pinned versions are in `pages.yml`'s beat step). TS pipeline vs upstream on real songs:
-  `node packages/server/scripts/beats-parity.ts <beat.onnx> <ref.json> <songs>… [--wasm]`. Browser E2E:
+  `node packages/server/scripts/beats-parity.ts <beat.onnx> <ref.json> <songs>… [--wasm [--threads N]]`. Browser E2E:
   `scripts/e2e/beat-grid.mjs` (needs `VITE_MODEL_MIRROR=/__models` and the graph at `dist/__models/<sha256>.onnx`)
 - Server-side bench of any ONNX file: `node packages/server/scripts/bench-artifact.ts <model.onnx> <audio> [secs] [threads] [all|disabled]`
 - Browser E2E: build web with `VITE_MODEL_MIRROR=/__models VITE_API_BASE=http://localhost:8787`, hard-link the graph to
@@ -129,7 +129,12 @@ from here". The grid is stored as `beats.json` beside the stems, so it is found 
 - **Parity [M]**: ONNX vs PyTorch logits ≤ 7.5e-5, beat times identical, 8 songs. Whole TS pipeline + onnxruntime-node vs
   upstream (soxr + torchaudio): beat F ≥ 0.996, downbeat F ≥ 0.9925, same frame counts. The same with the graph in
   onnxruntime-web WASM (`--wasm`): identical F on every song — the WASM-reduction issue of the separation graph does not
-  bite here — but 18–40 s of model time per song on one thread (vs 2–5 s native); threads unmeasured. Browser (Chromium and WebKit,
+  bite here. **Threads [M, 2026-12-05]**: 40.3 / 19.2 / 11.6 s of model time at 1 / 2 / 4 threads (267 s song; 162 s:
+  25.6 / 12.6 / 7.8 s), same F. The worker now asks `beatAnalysisThreads` (≤ 4, one core left for audio, 1 without
+  isolation) and installs the shared-memory cap (1 GiB, then 768 MiB); a threaded start that fails before its session
+  exists is retried once on one thread in a new worker (ORT fixes the thread count per module instance). The heap is
+  the model's: 610–620 MiB touched at any thread count, arena/mem-pattern/graph-opt make no difference — the same
+  order as the separation graph. `beat-grid.mjs` checks the session's thread count in Chromium and WebKit. Browser (Chromium and WebKit,
   real worker + cache + sha check) on a synthetic 120 BPM song: 120.00 BPM, 41/41 beats on the grid, 11/11 downbeats.
 - **Tracked on the stems' SUM, not the drums stem** (a deliberate deviation from the review): the model was trained on
   mixtures, a song without drums would get nothing, and downbeats need harmony — measured in the browser E2E: with

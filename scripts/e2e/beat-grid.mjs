@@ -80,11 +80,16 @@ const result = await page.evaluate(async () => {
   const files = [wav((k) => kick(k) + hat(k)), wav(chord)];
 
   const phases = new Set();
+  let threads = null;
   const t0 = performance.now();
-  const grid = await globalThis.__stemsplitBeats.runBeatAnalysis(files, (m) => phases.add(m.type === 'progress' ? m.phase : m.type)).result;
+  const grid = await globalThis.__stemsplitBeats.runBeatAnalysis(files, (m) => {
+    if (m.type === 'session') threads = m.threads;
+    phases.add(m.type === 'progress' ? m.phase : m.type);
+  }).result;
   const ms = performance.now() - t0;
   const cached = await caches.has('models-beat-this-small0');
-  return { grid, ms, phases: [...phases], cached, expectedBeats: seconds * (bpm / 60) };
+  const env = { isolated: self.crossOriginIsolated, cores: navigator.hardwareConcurrency };
+  return { grid, ms, phases: [...phases], cached, expectedBeats: seconds * (bpm / 60), threads, env };
 });
 
 const { grid } = result;
@@ -100,6 +105,9 @@ check(grid.downbeats.length >= 7 && downOnBars >= 0.9 * grid.downbeats.length, `
 check(Math.abs(grid.durationSec - 20) < 0.001 && grid.modelSha256.length === 64, 'the grid records the song length and the model it came from');
 check(result.phases.includes('model-progress') && result.phases.includes('reading') && result.phases.includes('tracking'), 'progress reported for download, reading and tracking');
 check(result.cached, 'the verified model is in the cache for next time');
+// One core is left for audio: with isolation and > 1 core the session must be threaded (not the 1-thread retry).
+const wantThreads = result.env.isolated ? Math.max(1, Math.min(4, result.env.cores - 1)) : 1;
+check(result.threads === wantThreads, `session ran on ${result.threads} WASM thread(s), expected ${wantThreads} (isolated ${result.env.isolated}, ${result.env.cores} cores)`);
 
 await context.close();
 console.log(failures === 0 ? 'All checks passed.' : `${failures} check(s) failed.`);

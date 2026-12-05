@@ -247,3 +247,20 @@ describe('copy', () => {
     expect(loopLabel(g, { startSec: 2.5, endSec: 4.5 })).toBe('Looping bar 2');
   });
 });
+
+describe('beatAnalysisThreads', () => {
+  it('leaves one core free and caps at the model maximum', async () => {
+    const { beatAnalysisThreads } = await import('../src/models/beat-model.ts');
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 8 })).toBe(4);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 4 })).toBe(3);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 2 })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 1 })).toBe(1);
+  });
+  it('is one thread without isolation or with a meaningless core count', async () => {
+    const { beatAnalysisThreads } = await import('../src/models/beat-model.ts');
+    expect(beatAnalysisThreads({ crossOriginIsolated: false, hardwareConcurrency: 16 })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: Number.NaN })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 0 })).toBe(1);
+  });
+});

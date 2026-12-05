@@ -57,6 +57,7 @@ export function BeatControls({ files, duration, position, loop, onClick, onLoop 
 
   const find = () => {
     const job = runBeatAnalysis(files, (m) => {
+      if (m.type === 'session') return;
       if (m.type === 'model-progress') {
         setAnalysis({ kind: 'running', label: `Downloading the beat finder · ${mb(m.loaded)} of ${mb(m.total)}`, fraction: m.loaded / m.total });
       } else {

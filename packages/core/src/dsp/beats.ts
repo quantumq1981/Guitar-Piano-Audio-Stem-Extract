@@ -379,6 +379,98 @@ export function renderClick(track: ClickTrack, sampleRate: number, startFrame: n
   }
 }
 
+// --- the count-in ------------------------------------------------------------------
+
+/**
+ * A count-in: `frames` of lead-in the feeder writes at the head of an epoch,
+ * before the song's first frame, holding only clicks (`track`, frame offsets
+ * within the lead-in). Being in the ring with the song, it is sample-locked to
+ * it, and being on the unpitched bus it follows a tempo change like the song.
+ */
+export interface CountIn {
+  readonly frames: number;
+  readonly track: ClickTrack;
+}
+
+/** Slowest and fastest beat a count-in will use: outside 30-300 BPM the grid is not a tempo. */
+const COUNT_IN_MIN_PERIOD_SEC = 0.2;
+const COUNT_IN_MAX_PERIOD_SEC = 2;
+
+/**
+ * One bar of clicks before playback from `startFrame`, at the local tempo
+ * (median of up to four beat intervals from the first beat at or after the
+ * start) and the song's meter (`beatsPerBar`, else 4).
+ *
+ * Phase-aligned when the first beat is within one beat of the start: the count's
+ * last click is one beat before that beat, so the count runs straight into the
+ * song, and accents fall where the song's bar lines are (the "one" is high even
+ * when playback starts mid-bar). When the start is further from a beat (an
+ * intro, a gap), it is a plain bar ending at the start, accent first.
+ *
+ * Null without a usable tempo: fewer than two beats, past the last beat, or a
+ * beat interval outside 30-300 BPM.
+ */
+export function countInFor(grid: BeatTimes, startFrame: number, sampleRate: number): CountIn | null {
+  if (!(sampleRate > 0) || !Number.isFinite(startFrame)) return null;
+  const beatFrames = grid.beats.filter(Number.isFinite).map((b) => Math.round(b * sampleRate));
+  const first = beatFrames.findIndex((f) => f >= startFrame);
+  if (first < 0 || beatFrames.length < 2) return null;
+  const from = Math.max(0, Math.min(first, beatFrames.length - 5));
+  const intervals: number[] = [];
+  for (let i = from + 1; i < Math.min(beatFrames.length, from + 5); i++) intervals.push(beatFrames[i]! - beatFrames[i - 1]!);
+  const period = Math.round(median(intervals));
+  if (!(period >= COUNT_IN_MIN_PERIOD_SEC * sampleRate && period <= COUNT_IN_MAX_PERIOD_SEC * sampleRate)) return null;
+  const metre = beatsPerBar(grid);
+  const beatsInBar = metre !== null && metre >= 1 && metre <= 12 ? metre : 4;
+
+  const gap = beatFrames[first]! - startFrame;
+  if (gap >= period) {
+    const frames = new Float64Array(beatsInBar);
+    const accent = new Uint8Array(beatsInBar);
+    for (let j = 0; j < beatsInBar; j++) frames[j] = j * period;
+    accent[0] = 1;
+    return { frames: beatsInBar * period, track: { frames, accent } };
+  }
+
+  // Where the first beat sits in its bar: beats since the last downbeat at or before it.
+  const downFrames = grid.downbeats.filter(Number.isFinite).map((d) => Math.round(d * sampleRate));
+  const b0 = beatFrames[first]!;
+  const lastDown = downFrames.filter((d) => d <= b0).at(-1);
+  let inBar: number;
+  if (lastDown !== undefined) inBar = beatFrames.filter((b) => b >= lastDown && b < b0).length % beatsInBar;
+  else {
+    const nextDown = downFrames.find((d) => d > b0);
+    const until = nextDown === undefined ? 0 : beatFrames.filter((b) => b >= b0 && b < nextDown).length;
+    inBar = (((beatsInBar - until) % beatsInBar) + beatsInBar) % beatsInBar;
+  }
+  const lead = beatsInBar * period - gap;
+  const frames = new Float64Array(beatsInBar);
+  const accent = new Uint8Array(beatsInBar);
+  for (let j = beatsInBar; j >= 1; j--) {
+    const k = beatsInBar - j;
+    frames[k] = k * period; // = lead + (b0 - j*period - start)
+    accent[k] = (((inBar - j) % beatsInBar) + beatsInBar) % beatsInBar === 0 ? 1 : 0;
+  }
+  return { frames: lead, track: { frames, accent } };
+}
+
+/**
+ * The song frame being heard `heard` frames into an epoch that began at
+ * `baseFrame` with `lead` frames of count-in: the start frame throughout the
+ * count-in, then the song (wrapping in a loop, stopping at the song's end).
+ */
+export function epochSongFrame(baseFrame: number, heard: number, loop: LoopFrames | null, lead: number, totalFrames: number): number {
+  const into = Math.max(0, heard - Math.max(0, lead));
+  if (loopApplies(baseFrame, loop)) return songFrameAt(baseFrame, into, loop);
+  return Math.min(totalFrames, baseFrame + into);
+}
+
+/** Frames an epoch with `lead` frames of count-in delivers (endless when it loops). */
+export function epochFramesWithLead(baseFrame: number, totalFrames: number, loop: LoopFrames | null, lead: number): number {
+  const song = epochFrames(baseFrame, totalFrames, loop);
+  return song === ENDLESS_EPOCH_FRAMES ? song : Math.min(ENDLESS_EPOCH_FRAMES, song + Math.max(0, lead));
+}
+
 // --- the whole analysis, from stored stems ---------------------------------------
 
 /** Frames read from every source per block: ~0.74 s at 44.1 kHz. */

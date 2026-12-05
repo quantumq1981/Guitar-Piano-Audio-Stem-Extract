@@ -110,7 +110,18 @@
 The from-disk mixer gains a **Beats** card under the tempo card (`components/BeatControls.tsx`): "Find the beats"
 (explicit, because it downloads 10.5 MB once), then BPM and meter, a click with its own level, and "loop 1/2/4/8 bars
 from here". The grid is stored as `beats.json` beside the stems, so it is found once per song and deleted with them
-(a new run removes the whole directory). **Count-in was not built.**
+(a new run removes the whole directory).
+**Count-in [2026-12-05]**: one bar of clicks on every `play()`, IN the ring as a lead-in region of the epoch (core
+`countInFor`), so it is sample-locked to the song and goes through the stretcher with it (one bar = 2.0 s at 1×,
+4.0 s at 0.5×, measured). Local tempo (median of 4 intervals) and the song's meter; phase-aligned when a beat is
+within one beat of the start, so the count runs into the next beat and the accent falls on the song's "one" even
+mid-bar; otherwise a plain bar. The playhead holds at the start through it (`epochSongFrame`). The song click and the
+count-in share the click lane: the lane's gain is the click's level when on, else the count-in's while the epoch has
+one, and the feeder writes the song part as silence when the click is off (`FeederGrid.songClick`) — a lane gain alone
+cannot tell the two apart. E2E Part B taps the output with an AnalyserNode: audible with the click off at 1× and 0.5×,
+silent at level 0 (re-checked by injecting "count-in gain follows the click"). Two measurement traps found there, not
+product bugs: the analyser's 46 ms window still holds pre-pause audio for the first ~75 ms, and at 0.5× the
+stretcher's window pre-rings the song's first onset ~25 ms before the count-in ends (0.144).
 **Bar lines on the waveforms [2026-12-05]**: core `waveformMarks` places a line per bar in bin units, thinned to every
 2nd/4th/8th… bar until lines are ≥ 8 of the 160 bins apart (~7 px on a 140 px phone row; 4 bins read as a texture in
 the screenshot), plus the loop's span. `StoredStems` keeps the grid it gets from `BeatControls` and draws both on every

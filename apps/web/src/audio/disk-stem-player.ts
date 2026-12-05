@@ -19,7 +19,7 @@
  * 44.1 kHz stem through a 48 kHz context would run it 8.8% fast and sharp.
  * Callers fall back to the one-stem-at-a-time path instead.
  */
-import type { BeatTimes, LoopFrames, LoopSeconds, StemName, StretchSettings } from '@stemsplit/core';
+import type { BeatTimes, CountIn, LoopFrames, LoopSeconds, StemName, StretchSettings } from '@stemsplit/core';
 import {
   MixRing,
   STRETCH_PARAMS_BYTES,
@@ -27,13 +27,13 @@ import {
   STRETCH_STATUS_READY,
   StretchParams,
   UNITY_STRETCH,
+  countInFor,
+  epochSongFrame,
   loopApplies,
   loopFramesOf,
   mixRingLayout,
   normaliseStretch,
-  playheadFrame,
   stretchBusOf,
-  songFrameAt,
   stretchEngaged,
 } from '@stemsplit/core';
 import mixerWorkletUrl from './mixer.worklet.ts?worker&url';
@@ -109,6 +109,14 @@ export class DiskStemPlayer {
   #loop: LoopFrames | null = null;
   /** Ring lane of the click: the one after the last stem. */
   readonly #clickLane: number;
+  /** Beat times for the click and the count-in; null until a grid is found. */
+  #grid: BeatTimes | null = null;
+  /** Level of the song's click; 0 when it is off. */
+  #clickGain = 0;
+  /** Whether `play()` counts in, and at what level. */
+  #countIn = { on: false, gain: 0 };
+  /** Count-in frames at the head of the CURRENT epoch (0 for none). */
+  #lead = 0;
   #closed = false;
 
   private constructor(args: {
@@ -270,8 +278,14 @@ export class DiskStemPlayer {
 
   #positionFrame(): number {
     const report = this.#params.heardFor(this.#epoch);
-    if (!loopApplies(this.#baseFrame, this.#loop)) return playheadFrame(this.#baseFrame, report, this.#totalFrames);
-    return songFrameAt(this.#baseFrame, Math.max(0, report?.heard ?? 0), this.#loop);
+    return epochSongFrame(this.#baseFrame, Math.max(0, report?.heard ?? 0), this.#loop, this.#lead, this.#totalFrames);
+  }
+
+  /** True while the count-in of the current epoch is being heard. */
+  get countingIn(): boolean {
+    if (this.#lead === 0 || !this.#ring.playing) return false;
+    const heard = this.#params.heardFor(this.#epoch)?.heard ?? 0;
+    return heard < this.#lead;
   }
 
   get playing(): boolean {
@@ -327,6 +341,13 @@ export class DiskStemPlayer {
   async play(): Promise<void> {
     if (this.#closed) return;
     if (this.ended) this.seek(0);
+    // A count-in is a new epoch with clicks ahead of the song: re-seek to where
+    // playback resumes, which also drops what the ring held (a refill of a few
+    // tens of ms, inaudible before a bar of clicks).
+    if (this.#countIn.on && this.#grid && !this.#ring.playing) {
+      const plan = countInFor(this.#grid, this.#positionFrame(), this.sampleRate);
+      if (plan) this.#seekFrame(this.#positionFrame(), plan);
+    }
     await this.#resumeBounded();
     // Only claim to be playing once audio has actually started. A browser that
     // refused would otherwise leave a running transport over silence; the next
@@ -365,13 +386,19 @@ export class DiskStemPlayer {
    */
   seek(seconds: number): void {
     if (this.#closed) return;
+    this.#seekFrame(Math.round(seconds * this.sampleRate), null);
+  }
+
+  #seekFrame(target: number, countIn: CountIn | null): void {
     const wasPlaying = this.#ring.playing;
     this.#ring.playing = false;
-    const frame = Math.max(0, Math.min(this.#totalFrames, Math.round(seconds * this.sampleRate)));
+    const frame = Math.max(0, Math.min(this.#totalFrames, target));
     this.#baseFrame = frame;
+    this.#lead = countIn?.frames ?? 0;
+    this.#applyClickGain();
     // The feeder resets the ring exactly once per seek command.
     this.#epoch += 1;
-    const command: FeederCommand = { type: 'seek', frame, loop: this.#loop };
+    const command: FeederCommand = { type: 'seek', frame, loop: this.#loop, countIn };
     this.#worker.postMessage(command);
     if (wasPlaying) this.#ring.playing = true;
   }
@@ -404,9 +431,33 @@ export class DiskStemPlayer {
    */
   setClick(grid: BeatTimes | null, gain: number): void {
     if (this.#closed) return;
-    const command: FeederCommand = { type: 'grid', grid };
+    this.#grid = grid;
+    this.#clickGain = grid && Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0;
+    const command: FeederCommand = { type: 'grid', grid, songClick: this.#clickGain > 0 };
     this.#worker.postMessage(command);
-    this.#ring.gains[this.#clickLane] = grid && Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0;
+    this.#applyClickGain();
+  }
+
+  /**
+   * Counts in one bar (core `countInFor`: the song's tempo and meter, landing on
+   * its next beat) every time playback starts, at `gain`. Needs a grid
+   * (`setClick`); without a usable tempo at the start position, playback
+   * starts without one.
+   */
+  setCountIn(on: boolean, gain: number): void {
+    if (this.#closed) return;
+    this.#countIn = { on, gain: Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0 };
+    this.#applyClickGain();
+  }
+
+  /**
+   * One lane carries both the song's click and the count-in. Its gain is the
+   * click's level when that is on, else the count-in's while this epoch has
+   * one; the feeder writes the song part as silence when the click is off.
+   */
+  #applyClickGain(): void {
+    const gain = this.#clickGain > 0 ? this.#clickGain : this.#lead > 0 && this.#countIn.on ? this.#countIn.gain : 0;
+    this.#ring.gains[this.#clickLane] = this.#grid ? gain : 0;
   }
 
   /** Applies faders, solo and mute, resolved by the same pure logic as the UI. */

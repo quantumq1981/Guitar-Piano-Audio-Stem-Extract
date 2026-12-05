@@ -23,7 +23,7 @@ type Analysis =
  * result is stored beside the stems (`beats.json`), so it is found once per
  * song and goes away with the stems.
  */
-export function BeatControls({ files, duration, position, loop, onClick, onLoop }: {
+export function BeatControls({ files, duration, position, loop, onClick, onCountIn, onLoop }: {
   /** The stored stem WAVs; their sum is the song. */
   files: readonly Blob[];
   duration: number;
@@ -31,10 +31,13 @@ export function BeatControls({ files, duration, position, loop, onClick, onLoop 
   loop: LoopSeconds | null;
   /** The grid and click level to play (0 silences it). */
   onClick: (grid: BeatGrid | null, level: number) => void;
+  /** Whether playback counts in one bar, and how loud (the click's level). */
+  onCountIn: (on: boolean, level: number) => void;
   onLoop: (loop: LoopSeconds | null) => void;
 }) {
   const [analysis, setAnalysis] = useState<Analysis>({ kind: 'checking' });
   const [clickOn, setClickOn] = useState(false);
+  const [countInOn, setCountInOn] = useState(false);
   const [level, setLevel] = useState(0.5);
   const cancel = useRef<(() => void) | null>(null);
 
@@ -54,6 +57,7 @@ export function BeatControls({ files, duration, position, loop, onClick, onLoop 
 
   const grid = analysis.kind === 'ready' ? analysis.grid : null;
   useEffect(() => onClick(grid, clickOn ? level : 0), [grid, clickOn, level, onClick]);
+  useEffect(() => onCountIn(countInOn, level), [countInOn, level, onCountIn]);
 
   const find = () => {
     const job = runBeatAnalysis(files, (m) => {
@@ -116,21 +120,29 @@ export function BeatControls({ files, duration, position, loop, onClick, onLoop 
         <span className="practice__value">{beatSummary(g)}</span>
       </div>
       {g.beats.length > 0 && (
-        <label className="practice__row">
-          <span className="practice__label">
-            <input type="checkbox" checked={clickOn} onChange={(e) => setClickOn(e.target.checked)} /> Click
-          </span>
-          <input
-            type="range"
-            min={0.05}
-            max={1}
-            step={0.05}
-            value={level}
-            disabled={!clickOn}
-            aria-label="Click level"
-            onChange={(e) => setLevel(Number(e.target.value))}
-          />
-        </label>
+        <>
+          <div className="practice__row beats__check">
+            <label className="practice__label">
+              <input type="checkbox" checked={clickOn} onChange={(e) => setClickOn(e.target.checked)} /> Click
+            </label>
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={level}
+              disabled={!clickOn && !countInOn}
+              aria-label="Click level"
+              onChange={(e) => setLevel(Number(e.target.value))}
+            />
+          </div>
+          <label className="practice__row beats__check">
+            <span className="practice__label">
+              <input type="checkbox" checked={countInOn} onChange={(e) => setCountInOn(e.target.checked)} /> Count-in
+            </span>
+            <span className="practice__note">One bar of clicks before playback starts</span>
+          </label>
+        </>
       )}
       {canLoop && (
         <div className="practice__row">

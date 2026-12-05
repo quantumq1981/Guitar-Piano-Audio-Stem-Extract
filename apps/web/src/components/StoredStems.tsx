@@ -83,6 +83,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
     },
     [player],
   );
+  const setCountIn = useCallback((on: boolean, level: number) => player?.setCountIn(on, level), [player]);
   const setLoop = useCallback(
     (next: LoopSeconds | null) => {
       if (!player) return;
@@ -247,7 +248,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
       ) : null}
       {synced && <PracticeControls value={stretch} status={clock.stretchStatus} onChange={setStretch} />}
       {synced && (
-        <BeatControls files={stemFiles} duration={clock.duration} position={clock.position} loop={loop} onClick={setClick} onLoop={setLoop} />
+        <BeatControls files={stemFiles} duration={clock.duration} position={clock.position} loop={loop} onClick={setClick} onCountIn={setCountIn} onLoop={setLoop} />
       )}
       {synced ? null : (
         <audio

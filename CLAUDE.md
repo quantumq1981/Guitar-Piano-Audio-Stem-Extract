@@ -137,6 +137,11 @@ the context rate, so on a 48 kHz device the card says so instead of offering the
 0.50 s/s at 50 %, 120 BPM found, bar lines, a 2-bar loop stays inside, count-in holds 2 s — Chromium and WebKit.
 Trap: Playwright's `fill('0')` on a range input does not fire React's `onChange` (`fill('0.1')` does; a real click at
 the left edge does) — the script sets the value through the native setter instead.
+**Self-check covers the new audio-thread work [2026-12-05]**: the `#diagnostics` mixer card now also plays its
+synthetic stems at 50 % / +3 st (the stretcher's WASM inside the worklet; the playhead must run 0.5 s/s) and with a
+count-in over a synthetic 120 BPM grid (the playhead must hold one bar), because those are the parts a phone could
+differ on and the card is the only thing a phone runs without stored stems. `disk-mixer.mjs` Part C asserts both lines
+(Chromium, WebKit: 0.50 s/s, held); an injected "count-in ignored" fails it.
 **Bar lines on the waveforms [2026-12-05]**: core `waveformMarks` places a line per bar in bin units, thinned to every
 2nd/4th/8th… bar until lines are ≥ 8 of the 160 bins apart (~7 px on a 140 px phone row; 4 bins read as a texture in
 the screenshot), plus the loop's span. `StoredStems` keeps the grid it gets from `BeatControls` and draws both on every

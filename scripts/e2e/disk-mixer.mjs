@@ -600,6 +600,8 @@ for (const line of report.split('\n')) if (line.trim()) console.log(`    ${line}
 check(verdict === 'Works on this device', `the card reports success (${verdict})`);
 check(/Dropouts: none/.test(report), 'the card measured no dropouts');
 check(/stems together for \d/.test(report), 'the card actually played, rather than only probing features');
+check(/ran at 0\.(4[0-9]|5[0-9]|60) s per second/.test(report), 'the card measured half speed with the stretcher');
+check(/Count-in: the playhead held at the start/.test(report), 'the card measured the count-in holding the playhead');
 
 // ---------------------------------------------------------------- Part D -----
 // A browser that will not start audio must be reported, not hung. `resume()`

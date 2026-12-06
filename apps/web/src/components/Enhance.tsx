@@ -230,7 +230,9 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
   const runRender = useCallback(async (settings: EnhanceSettings) => {
     const c = client.current;
     const p = player.current;
-    if (!c || !p) return;
+    // The recording's own rate, taken when the render is requested: never the context's (pre-pr-review §2.1).
+    const rate = source?.sampleRate;
+    if (!c || !p || rate === undefined) return;
     const seq = ++renderSeq.current;
     setRendering({ fraction: 0, stage: 'dc' });
     setRenderError(null);
@@ -239,7 +241,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
         if (seq === renderSeq.current) setRendering({ fraction, stage });
       });
       if (seq !== renderSeq.current || player.current !== p) return; // superseded
-      p.setBuffer('enhanced', toAudioBuffer(p.context, out.channels, source?.sampleRate ?? p.context.sampleRate));
+      p.setBuffer('enhanced', toAudioBuffer(p.context, out.channels, rate));
       setRendered({ settings, channels: out.channels, report: out.report, bins: peakBins(out.channels, BINS) });
       setRendering(null);
       if (wantEnhanced.current) {
@@ -321,16 +323,19 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
   const splitCleaned = async () => {
     const c = client.current;
     if (!c || !report || !source) return;
+    const gen = sessionGen.current;
     setSplitting(true);
     setRenderError(null);
     try {
       const pre = planTreatment(report, 'pre-separation');
       const out = await c.render(pre.settings);
+      if (gen !== sessionGen.current) return; // another file or Back meanwhile: hand nothing off
       const blob = recordingToWav(out.channels, source.sampleRate, 24);
       player.current?.pause();
       setPlaying(false);
       onSplit(new File([blob], `${baseName(source.name)} (cleaned).wav`, { type: 'audio/wav' }));
     } catch (e) {
+      if (gen !== sessionGen.current) return; // the session it belonged to is gone (its client was disposed)
       setRenderError(`Could not prepare the cleaned version: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSplitting(false);
@@ -489,6 +494,8 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
           {!report.silent && (
             <section className="card" aria-labelledby="enh-treat">
               <h2 id="enh-treat">Enhance</h2>
+              {/* Outside the history branch: a split failure before Auto Enhance must be visible too. */}
+              {renderError && <Notice tone="problem" title="Processing failed">{renderError} The original is untouched.</Notice>}
               {!history ? (
                 <>
                   <p className="muted">Auto Enhance builds a chain for this recording from the measurements above. It is a conservative starting point, not a finished professional master.</p>
@@ -526,7 +533,6 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
                       <progress max={1} value={rendering.fraction} aria-label="Rendering progress" />
                     </div>
                   )}
-                  {renderError && <Notice tone="problem" title="Processing failed">{renderError} The original is untouched.</Notice>}
                   {rendered && <RenderFacts r={rendered.report} />}
                   {s && plan && <StageControls s={s} auto={plan.settings} channelCount={source.channelCount} hasNoiseProfile={report.noiseProfile !== null} edit={edit} />}
                 </>

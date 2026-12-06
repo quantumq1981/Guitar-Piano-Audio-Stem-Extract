@@ -216,6 +216,35 @@ console.log('Leaving the screen while work is pending (Codex, PR #42)');
   check((await p3.evaluate(() => window.__contexts)) === 0, 'Back during decoding: no player or worker is created afterwards');
   await p3.close();
 }
+{
+  // Split, then pick another file before the cleaned render returns: nothing is handed off,
+  // and no "Could not prepare" error from the old session lands on the new file.
+  const p5 = await ctx.newPage();
+  p5.on('pageerror', (e) => errors.push(e.message));
+  await p5.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    window.__slowRender = false;
+    Worker.prototype.postMessage = function (msg, ...rest) {
+      if (window.__slowRender && msg && msg.type === 'render') { setTimeout(() => post.call(this, msg, ...rest), 1500); return; }
+      return post.call(this, msg, ...rest);
+    };
+  });
+  await p5.goto(`${origin}/#enhance`);
+  await p5.locator('.enhance-source input[type=file]').setInputFiles(faultyPath);
+  await p5.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+  await p5.evaluate(() => { window.__slowRender = true; });
+  await p5.getByRole('button', { name: 'Split the cleaned version into stems' }).click();
+  // A non-silent file, so the screen renders the place a stale processing error would appear.
+  const secondPath = join(dir, 'second take.wav');
+  writeFileSync(secondPath, readFileSync(faultyPath));
+  await p5.locator('.enhance-source input[type=file]').setInputFiles(secondPath);
+  await p5.getByText('second take.wav').first().waitFor({ timeout: 30_000 });
+  await p5.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+  await p5.waitForTimeout(2500);
+  const stale = await p5.getByText('Could not prepare the cleaned version').count();
+  check(stale === 0 && p5.url().includes('#enhance'), `another file during Split: no hand-off, no stale error (${stale} errors, ${p5.url().includes('#enhance') ? 'stayed' : 'navigated away'})`);
+  await p5.close();
+}
 if (!useWebkit) {
   const p4 = await ctx.newPage();
   p4.on('pageerror', (e) => errors.push(e.message));

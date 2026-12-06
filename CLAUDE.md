@@ -127,6 +127,10 @@ WAV 16/24-bit at the processing rate. Nothing is uploaded. Design and guardrails
 - Invariants: the noise floor and the de-noiser's profile are measured AFTER DC + hum removal (the renderer's order);
   measuring the raw mix read hum as "background noise" (found by the E2E: −30 dBFS reported, −55.7 real). Tonal
   balance is not judged when the 450–2500 Hz reference band holds < 1 % of the energy. Clipping is report-only.
+- Lifetime invariants (Codex, PR #42): a mic start is in `recorder` BEFORE the permission prompt and `MicRecorder.cancel()`
+  stops a stream granted later; a load re-checks `sessionGen` after decoding; Save exports only when
+  `rendered.settings === history.present` (an edit invalidates an in-flight render at once, not after the debounce).
+  `enhance.mjs` pins all three (each fails on the code before the fix).
 - E2E `scripts/e2e/enhance.mjs` (import, findings, Auto Enhance, play, A/B, bypass/undo, saved-WAV checks incl.
   hum −44.9 dB and true peak, reset, silent/garbage files, fake-device mic take, mic denied, split hand-off):
   ALL PASS in Chromium and WebKit (WebKit skips the mic parts). `--shots <dir>` writes phone + desktop screenshots.

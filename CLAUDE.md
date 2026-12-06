@@ -16,7 +16,21 @@
   live-memory simulator; tests `python -m unittest scripts/test_mobile_memory.py`), `scripts/mobile_fixture.py` (licence-free
   six-stem music fixture), `scripts/mobile-webgpu-check.mjs` (Chromium WASM/WebGPU gate), `scripts/measure_input_scale.py` (what a scalar before inference changes, and why), `.github/workflows/mobile-graph.yml`.
 
+## Before opening or updating a pull request (every time)
+Codex reviews every PR here, and its 15 findings so far (PRs #16–#42) were all of four kinds that tests
+and typecheck had passed: async work outliving its screen (9), one value with two sources (3), NaN
+vanishing in a comparison (1), and strings/argv another program parses (2). None was a DSP error. So:
+1. `git fetch origin main && npm run pr:check` — typecheck, whole suite, production build, then
+   `scripts/ci/pr-risk.mjs`, which names the checklist sections the diff touches (a pointer, not a gate).
+2. Work `.claude/skills/pre-pr-review/SKILL.md` for those sections — and §1 for ANY `apps/web/src` change.
+   Each real case gets a fix and a test shown to FAIL with the fix stashed.
+3. Fill the PR template's "Pre-PR review" lines. Push every commit before opening the PR (they merge in minutes).
+Project skills in `.claude/skills/`: `pre-pr-review`, `browser-audio-e2e`, `model-artifact-change`,
+`audio-mastering-engineer`, `dsp-restoration-algorithms`, `ios-device-check`. Each cites only code and
+measurements that exist in this repo; keep them true when the code moves (they are reviewed like code).
+
 ## Commands
+- `npm run pr:check` (pre-PR gate, see above) · `npm run pr:risk [base]` (risk scan only)
 - `npm test` (vitest, all workspaces) · `npm run typecheck` (tsc 7 strict, per package) · `npm run build:web`
 - `npm run models:fetch` → `models/htdemucs_6s-stage4.onnx` + `models/candidate-memory.onnx.data` (gitignored, both sha256-pinned)
 - Real separation: `node packages/server/src/cli.ts separate <file> --scope guitar --format wav24`
@@ -131,6 +145,9 @@ WAV 16/24-bit at the processing rate. Nothing is uploaded. Design and guardrails
   stops a stream granted later; a load re-checks `sessionGen` after decoding; Save exports only when
   `rendered.settings === history.present` (an edit invalidates an in-flight render at once, not after the debounce).
   `enhance.mjs` pins all three (each fails on the code before the fix).
+  Found by running `pre-pr-review` on its own branch: Split re-checks `sessionGen` after its render (a new file
+  meanwhile got the old session's "disposed" error), `runRender` takes the recording's rate, never the
+  context's, and the processing-error notice is shown before Auto Enhance too (a Split failure was invisible).
 - E2E `scripts/e2e/enhance.mjs` (import, findings, Auto Enhance, play, A/B, bypass/undo, saved-WAV checks incl.
   hum −44.9 dB and true peak, reset, silent/garbage files, fake-device mic take, mic denied, split hand-off):
   ALL PASS in Chromium and WebKit (WebKit skips the mic parts). `--shots <dir>` writes phone + desktop screenshots.

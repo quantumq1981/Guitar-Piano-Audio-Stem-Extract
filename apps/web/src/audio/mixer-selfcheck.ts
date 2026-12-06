@@ -10,7 +10,10 @@
  *
  * It writes three short synthetic stems into OPFS, plays them through the real
  * `DiskStemPlayer`, measures the clock and the ring's own underrun counter,
- * then deletes them. Nothing it writes outlives the check.
+ * then deletes them. Nothing it writes outlives the check. It then plays them
+ * at half speed and +3 semitones, and with a count-in over a synthetic grid,
+ * because the stretcher's WASM and the count-in's lead-in are new on the
+ * audio thread and a phone is where they could differ.
  */
 import type { StemName } from '@stemsplit/core';
 import { MODEL_SAMPLE_RATE, encodeWav } from '@stemsplit/core';
@@ -65,6 +68,59 @@ async function writeStems(dir: FileSystemDirectoryHandle, frames: number): Promi
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface StepResult {
+  readonly ok: boolean;
+  readonly line: string;
+}
+
+/**
+ * Half speed, three semitones up: the stretcher is a WASM module instantiated
+ * inside the audio worklet, which is exactly the part a phone could refuse.
+ * At 0.5x the playhead must advance half a second per second of wall clock.
+ */
+async function checkTempo(player: DiskStemPlayer): Promise<StepResult> {
+  for (let i = 0; i < 30 && player.stretchStatus === 'loading'; i++) await wait(100);
+  if (player.stretchStatus !== 'ready') {
+    return { ok: false, line: `Tempo and key: the stretcher did not start (${player.stretchStatus})` };
+  }
+  player.seek(0);
+  player.setStretch({ rate: 0.5, semitones: 3 });
+  await player.play();
+  await wait(400);
+  const from = player.position;
+  await wait(1_600);
+  const rate = (player.position - from) / 1.6;
+  player.pause();
+  player.setStretch({ rate: 1, semitones: 0 });
+  const ok = Math.abs(rate - 0.5) < 0.1;
+  return { ok, line: `Tempo and key: at 50 % and +3 semitones the playhead ran at ${rate.toFixed(2)} s per second (expected 0.50)` };
+}
+
+/**
+ * One bar of clicks before playback, written into the ring ahead of the song:
+ * over a synthetic 120 BPM grid the playhead must hold for 2 s, then move.
+ */
+async function checkCountIn(player: DiskStemPlayer): Promise<StepResult> {
+  const beats = Array.from({ length: CHECK_SECONDS * 2 }, (_, i) => i * 0.5);
+  player.setClick({ beats, downbeats: beats.filter((_, i) => i % 4 === 0) }, 0);
+  player.setCountIn(true, 0.3);
+  player.seek(1);
+  await player.play();
+  await wait(1_000);
+  const held = player.position;
+  const counting = player.countingIn;
+  await wait(1_600);
+  const after = player.position;
+  player.pause();
+  player.setCountIn(false, 0);
+  player.setClick(null, 0);
+  const ok = counting && Math.abs(held - 1) < 0.1 && after > 1.2;
+  return {
+    ok,
+    line: `Count-in: the playhead ${Math.abs(held - 1) < 0.1 ? 'held at the start' : `moved to ${held.toFixed(2)} s`} through one bar, then reached ${after.toFixed(2)} s`,
+  };
+}
 
 /**
  * Runs the check. Call it from a click handler: iOS will not start audio
@@ -139,18 +195,29 @@ export async function checkSyncedMixer(): Promise<MixerCheckResult> {
 
     lines.push(`Played ${sources.length} stems together for ${played.toFixed(2)} s on one clock`);
     lines.push(`Seeked to the last 0.3 s and ${reachedEnd ? 'reached the end' : 'did NOT reach the end'}`);
-    const dropped = underrunWhilePlaying + underrunAtEnd;
+    const droppedPlain = underrunWhilePlaying + underrunAtEnd;
+
+    const tempo = await checkTempo(player);
+    lines.push(tempo.line);
+    const countIn = await checkCountIn(player);
+    lines.push(countIn.line);
+
+    const dropped = player.underrunFrames;
     lines.push(dropped === 0 ? 'Dropouts: none' : `Dropouts: ${dropped} frames could not be read in time`);
 
     // Half the wall-clock wait is a generous floor: anything less means the
     // clock is not advancing, whatever the device's scheduling.
-    const ok = played > 0.6 && reachedEnd && dropped === 0;
+    const mixerOk = played > 0.6 && reachedEnd && droppedPlain === 0;
+    const ok = mixerOk && tempo.ok && countIn.ok && dropped === 0;
     lines.push('');
     lines.push(
-      ok
+      mixerOk
         ? 'The synced mixer works on this device: all stems play together, straight from storage.'
         : 'The synced mixer did not behave correctly on this device. Stems will play one at a time instead.',
     );
+    if (mixerOk && !(tempo.ok && countIn.ok)) {
+      lines.push('Some practice tools did not behave as expected here; the lines above say which.');
+    }
     return { ok, lines, needsGesture: false };
   } catch (error) {
     lines.push('');

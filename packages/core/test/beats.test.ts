@@ -247,3 +247,147 @@ describe('copy', () => {
     expect(loopLabel(g, { startSec: 2.5, endSec: 4.5 })).toBe('Looping bar 2');
   });
 });
+
+describe('beatAnalysisThreads', () => {
+  it('leaves one core free and caps at the model maximum', async () => {
+    const { beatAnalysisThreads } = await import('../src/models/beat-model.ts');
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 8 })).toBe(4);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 4 })).toBe(3);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 2 })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 1 })).toBe(1);
+  });
+  it('is one thread without isolation or with a meaningless core count', async () => {
+    const { beatAnalysisThreads } = await import('../src/models/beat-model.ts');
+    expect(beatAnalysisThreads({ crossOriginIsolated: false, hardwareConcurrency: 16 })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: Number.NaN })).toBe(1);
+    expect(beatAnalysisThreads({ crossOriginIsolated: true, hardwareConcurrency: 0 })).toBe(1);
+  });
+});
+
+describe('waveformMarks', () => {
+  const bars = (n: number, every: number, from = 0) => Array.from({ length: n }, (_, i) => from + i * every);
+  const grid = (downbeats: number[]) => ({ beats: [], downbeats });
+
+  it('draws every bar when they are far enough apart, at bin positions', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    // 10 bars of 2 s over 20 s and 160 bins: 16 bins apart (>= 8).
+    const m = waveformMarks(grid(bars(10, 2)), 20, 160);
+    expect(m.everyBars).toBe(1);
+    expect(m.bars).toEqual(bars(10, 16));
+    expect(m.loop).toBeNull();
+  });
+
+  it('thins dense bars to phrases (2, 4, 8 …), always starting on the first bar', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    // 120 bars of 2 s over 240 s and 160 bins: 1.33 bins apart -> every 8th (10.7 bins, >= 8).
+    const m = waveformMarks(grid(bars(120, 2, 0.5)), 240, 160);
+    expect(m.everyBars).toBe(8);
+    expect(m.bars).toHaveLength(15);
+    expect(m.bars[0]).toBeCloseTo((0.5 * 160) / 240, 9);
+    for (let i = 1; i < m.bars.length; i++) expect(m.bars[i]! - m.bars[i - 1]!).toBeGreaterThanOrEqual(8);
+    // An explicit, smaller spacing keeps more lines: every 4th at >= 4 bins.
+    expect(waveformMarks(grid(bars(120, 2, 0.5)), 240, 160, null, 4).everyBars).toBe(4);
+  });
+
+  it('skips bars outside the song or non-finite, and survives degenerate input', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    expect(waveformMarks(grid([-1, 2, Number.NaN, 4, 25]), 20, 160).bars).toEqual([16, 32]);
+    expect(waveformMarks(grid([1, 3]), 0, 160)).toEqual({ bars: [], everyBars: 1, loop: null });
+    expect(waveformMarks(grid([1, 3]), 20, 0).bars).toEqual([]);
+    expect(waveformMarks(grid([1]), 20, 160)).toEqual({ bars: [8], everyBars: 1, loop: null });
+    expect(waveformMarks(grid([]), 20, 160).bars).toEqual([]);
+  });
+
+  it('places the loop and clamps it to the waveform', async () => {
+    const { waveformMarks } = await import('../src/dsp/beats.ts');
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 2, endSec: 4 }).loop).toEqual({ x: 16, width: 16 });
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 18, endSec: 30 }).loop).toEqual({ x: 144, width: 16 });
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 25, endSec: 30 }).loop).toBeNull();
+    expect(waveformMarks(grid([]), 20, 160, { startSec: 4, endSec: 4 }).loop).toBeNull();
+  });
+});
+
+describe('countInFor', () => {
+  const sr = 1_000; // 1 frame per ms keeps the arithmetic readable
+  // 120 BPM, 4/4, beats from 1.0 s: downbeats at 1, 3, 5 …
+  const beats = Array.from({ length: 40 }, (_, i) => 1 + i * 0.5);
+  const grid = { beats, downbeats: beats.filter((_, i) => i % 4 === 0) };
+
+  it('starting on a downbeat: one full bar, accent first, landing on the start', async () => {
+    const { countInFor } = await import('../src/dsp/beats.ts');
+    const c = countInFor(grid, 3_000, sr)!;
+    expect(c.frames).toBe(2_000);
+    expect([...c.track.frames]).toEqual([0, 500, 1_000, 1_500]);
+    expect([...c.track.accent]).toEqual([1, 0, 0, 0]);
+  });
+
+  it('starting on beat 3: the count keeps the song bar lines, so the accent falls on its third click', async () => {
+    const { countInFor } = await import('../src/dsp/beats.ts');
+    // 4.0 s is beat 3 of the bar starting at 3.0 s; the count's clicks are song beats 2.0 2.5 3.0 3.5 -> 3.0 is a one.
+    const c = countInFor(grid, 4_000, sr)!;
+    expect(c.frames).toBe(2_000);
+    expect([...c.track.accent]).toEqual([0, 0, 1, 0]);
+  });
+
+  it('starting between beats: the lead-in is shortened so the next beat lands on time', async () => {
+    const { countInFor } = await import('../src/dsp/beats.ts');
+    // Start 3.2 s; next beat 3.5 s (beat 2 of its bar). Lead = 2000 - 300 = 1700; the song's 3.5 s beat
+    // is heard at epoch frame 1700 + 300 = 2000 = one beat after the last click (1500).
+    const c = countInFor(grid, 3_200, sr)!;
+    expect(c.frames).toBe(1_700);
+    expect([...c.track.frames]).toEqual([0, 500, 1_000, 1_500]);
+    expect([...c.track.accent]).toEqual([0, 0, 0, 1]);
+  });
+
+  it('from an intro far from the first beat: a plain bar ending at the start', async () => {
+    const { countInFor } = await import('../src/dsp/beats.ts');
+    const c = countInFor(grid, 0, sr)!; // first beat 1.0 s away, two beats
+    expect(c.frames).toBe(2_000);
+    expect([...c.track.accent]).toEqual([1, 0, 0, 0]);
+  });
+
+  it('uses the meter and the local tempo', async () => {
+    const { countInFor } = await import('../src/dsp/beats.ts');
+    // 3/4 at 0.6 s a beat for 12 beats, then 0.4 s a beat.
+    const waltz = [...Array.from({ length: 12 }, (_, i) => i * 0.6), ...Array.from({ length: 12 }, (_, i) => 7.2 + i * 0.4)];
+    const w = { beats: waltz, downbeats: waltz.filter((_, i) => i % 3 === 0) };
+    const early = countInFor(w, 1_800, sr)!;
+    expect(early.track.frames).toHaveLength(3);
+    expect(early.frames).toBe(1_800);
+    const late = countInFor(w, 8_400, sr)!;
+    expect([...late.track.frames]).toEqual([0, 400, 800]);
+  });
+
+  it('is null without a usable tempo', async () => {
+    const { countInFor } = await import('../src/dsp/beats.ts');
+    expect(countInFor({ beats: [1], downbeats: [1] }, 0, sr)).toBeNull();
+    expect(countInFor(grid, 30_000, sr)).toBeNull(); // past the last beat
+    expect(countInFor({ beats: [0, 0.05, 0.1, 0.15], downbeats: [0] }, 0, sr)).toBeNull(); // 1200 BPM
+    expect(countInFor({ beats: [0, 3, 6, 9], downbeats: [0] }, 0, sr)).toBeNull(); // 20 BPM
+    expect(countInFor(grid, 0, 0)).toBeNull();
+  });
+});
+
+describe('epochSongFrame / epochFramesWithLead', () => {
+  it('holds the start through the count-in, then follows the song', async () => {
+    const { epochSongFrame } = await import('../src/dsp/beats.ts');
+    expect(epochSongFrame(1_000, 0, null, 500, 10_000)).toBe(1_000);
+    expect(epochSongFrame(1_000, 499, null, 500, 10_000)).toBe(1_000);
+    expect(epochSongFrame(1_000, 700, null, 500, 10_000)).toBe(1_200);
+    expect(epochSongFrame(1_000, 99_999, null, 500, 10_000)).toBe(10_000);
+    expect(epochSongFrame(1_000, 700, null, 0, 10_000)).toBe(1_700);
+  });
+  it('wraps a loop after the count-in', async () => {
+    const { epochSongFrame } = await import('../src/dsp/beats.ts');
+    const loop = { start: 1_000, end: 2_000 };
+    expect(epochSongFrame(1_000, 500 + 1_000, loop, 500, 10_000)).toBe(1_000);
+    expect(epochSongFrame(1_000, 500 + 1_250, loop, 500, 10_000)).toBe(1_250);
+  });
+  it('adds the lead to a finite epoch and leaves an endless one endless', async () => {
+    const { epochFramesWithLead, ENDLESS_EPOCH_FRAMES } = await import('../src/dsp/beats.ts');
+    expect(epochFramesWithLead(1_000, 10_000, null, 500)).toBe(9_500);
+    expect(epochFramesWithLead(1_000, 10_000, { start: 1_000, end: 2_000 }, 500)).toBe(ENDLESS_EPOCH_FRAMES);
+    expect(epochFramesWithLead(1_000, 10_000, null, -5)).toBe(9_000);
+  });
+});

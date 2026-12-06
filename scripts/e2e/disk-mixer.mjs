@@ -338,7 +338,27 @@ const realtime = await page.evaluate(
       files.push({ stem: names[s], file: await handle.getFile() });
     }
 
+    // Tap what reaches the speakers: anything connected to a destination is also
+    // connected to an AnalyserNode, so the test can tell clicks from silence.
+    const nativeConnect = AudioNode.prototype.connect;
+    let tap = null;
+    AudioNode.prototype.connect = function (target, ...rest) {
+      if (target instanceof AudioDestinationNode) {
+        tap = this.context.createAnalyser();
+        tap.fftSize = 2048;
+        nativeConnect.call(this, tap);
+      }
+      return nativeConnect.call(this, target, ...rest);
+    };
     const player = await hook.DiskStemPlayer.create(files);
+    AudioNode.prototype.connect = nativeConnect;
+    const tapBuffer = new Float32Array(2048);
+    const outputPeak = () => {
+      tap.getFloatTimeDomainData(tapBuffer);
+      let m = 0;
+      for (const v of tapBuffer) m = Math.max(m, Math.abs(v));
+      return m;
+    };
     const timeline = [];
     await player.play();
     for (let i = 0; i < 12; i++) {
@@ -420,10 +440,63 @@ const realtime = await page.evaluate(
     const loops = [await loopRun(1), await loopRun(0.75)];
     player.setLoop(null);
     const loopCleared = player.loop === null;
+
+    // Count-in with the song's click OFF: from 2.0 s (a downbeat) a bar of four
+    // 0.5 s beats is 2.0 s of lead-in, during which the playhead must hold at
+    // the start; then the song plays. At 0.5x the lead-in lasts twice as long,
+    // because it is in the ring with the song and goes through the stretcher.
+    player.setClick({ beats, downbeats: beats.filter((_, i) => i % 4 === 0) }, 0);
+    player.setCountIn(true, 0.5);
+    const countInRun = async (rate, level = 0.5) => {
+      player.setCountIn(true, level);
+      player.setStretch({ rate, semitones: 0 });
+      player.seek(2);
+      const before = player.underrunFrames;
+      await player.play();
+      const t0 = performance.now();
+      let endedAt = null;
+      let held = 0;
+      let firstCounting = null;
+      let peakCounting = 0;
+      while (performance.now() - t0 < (2 / rate + 0.8) * 1_000) {
+        await new Promise((r) => setTimeout(r, 25));
+        const counting = player.countingIn;
+        if (firstCounting === null) firstCounting = counting;
+        // Listen only well inside the lead-in. The first 100 ms: the analyser's
+        // 2048-frame window (46 ms) still holds what played before the pause
+        // (measured 0.54 at 25 ms, 0 from 75 ms). The last 150 ms: a stretcher's
+        // window reaches ahead, so the song's first onset rings in early
+        // (measured at 0.5x: 0.144 at 25 ms before the count-in ends).
+        const elapsed = performance.now() - t0;
+        if (counting) {
+          held = Math.max(held, Math.abs(player.position - 2));
+          if (elapsed > 100 && elapsed < (2 / rate - 0.15) * 1_000) peakCounting = Math.max(peakCounting, outputPeak());
+        }
+        else if (endedAt === null) endedAt = (performance.now() - t0) / 1_000;
+      }
+      const out = { rate, level, firstCounting, endedAt, held, peakCounting, after: player.position, underrun: player.underrunFrames - before };
+      player.pause();
+      return out;
+    };
+    const countIns = [await countInRun(1), await countInRun(0.5)];
+    // Level 0: the lead-in must then be silence, which also shows the stems are
+    // not playing under it (so the clicks above are the count-in's own).
+    const silentCountIns = [await countInRun(1, 0), await countInRun(0.5, 0)];
+    player.setCountIn(false, 0);
+    player.seek(2);
+    await player.play();
+    const noCountIn = player.countingIn;
+    await new Promise((r) => setTimeout(r, 300));
+    const noCountInMoved = player.position > 2.1;
+    player.pause();
     player.setClick(null, 0);
     const result = {
       loops,
       loopCleared,
+      countIns,
+      silentCountIns,
+      noCountIn,
+      noCountInMoved,
       stretchStatus,
       stretchSpeed,
       underrunStretched,
@@ -496,6 +569,21 @@ for (const l of realtime.loops) {
   check(l.wraps >= 2 && !l.ended, `the loop wraps (${l.wraps} times in 2 s) and never ends at ${l.rate}x`);
   check(l.underrun === 0, `the wrap is gapless: no dropout with the click lane on at ${l.rate}x (${l.underrun} frames)`);
 }
+for (const c of realtime.countIns) {
+  const lead = 2 / c.rate;
+  console.log(`  count-in at ${c.rate}x: counting at start ${c.firstCounting}, over after ${c.endedAt?.toFixed(2)} s (bar ${lead.toFixed(2)} s), held within ${(c.held * 1000).toFixed(1)} ms, then ${c.after.toFixed(2)} s`);
+  check(c.firstCounting === true, `playback starts with the count-in at ${c.rate}x`);
+  check(c.endedAt !== null && Math.abs(c.endedAt - lead) < 0.25, `the count-in lasts one bar at the playing tempo (${c.endedAt?.toFixed(2)} s for ${lead.toFixed(2)} s at ${c.rate}x)`);
+  check(c.held < 0.005, `the playhead holds at the start during the count-in at ${c.rate}x`);
+  check(c.after > 2.2, `the song plays from the start afterwards at ${c.rate}x (${c.after.toFixed(2)} s)`);
+  check(c.underrun === 0, `no dropout across the count-in at ${c.rate}x (${c.underrun} frames)`);
+  check(c.peakCounting > 0.1, `the count-in is audible with the song's click off at ${c.rate}x (output peak ${c.peakCounting.toFixed(3)})`);
+}
+for (const c of realtime.silentCountIns) {
+  // Below -40 dB, not 0: the stretcher's prerun leaves a -48 dB trace (measured 0.004).
+  check(c.peakCounting < 0.01 && c.endedAt !== null, `at level 0 the lead-in is silence at ${c.rate}x: no stems under it (peak ${c.peakCounting.toExponential(1)})`);
+}
+check(realtime.noCountIn === false && realtime.noCountInMoved, 'with the count-in off, playback starts at once');
 check(realtime.loopCleared, 'stop looping clears the loop');
 
 // ---------------------------------------------------------------- Part C -----
@@ -512,6 +600,8 @@ for (const line of report.split('\n')) if (line.trim()) console.log(`    ${line}
 check(verdict === 'Works on this device', `the card reports success (${verdict})`);
 check(/Dropouts: none/.test(report), 'the card measured no dropouts');
 check(/stems together for \d/.test(report), 'the card actually played, rather than only probing features');
+check(/ran at 0\.(4[0-9]|5[0-9]|60) s per second/.test(report), 'the card measured half speed with the stretcher');
+check(/Count-in: the playhead held at the start/.test(report), 'the card measured the count-in holding the playhead');
 
 // ---------------------------------------------------------------- Part D -----
 // A browser that will not start audio must be reported, not hung. `resume()`

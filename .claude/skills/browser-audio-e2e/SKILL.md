@@ -1,6 +1,6 @@
 ---
 name: browser-audio-e2e
-description: Write, extend, run or debug a Playwright end-to-end script under scripts/e2e/ for this repo's audio PWA (mixer, stem player, device run, beat grid, enhance screen), in Chromium and WebKit. Use when adding an E2E check, pinning a lifecycle bug found in review, testing OPFS / AudioWorklet / microphone / SharedArrayBuffer behaviour in a real browser, or when an E2E run fails or hangs. Holds every Playwright trap this repo has already paid for.
+description: "Write, extend, run or debug a Playwright end-to-end script under scripts/e2e/ for this repo's audio PWA (mixer, stem player, device run, beat grid, enhance screen), in Chromium and WebKit. Use when adding an E2E check, pinning a lifecycle bug found in review, testing OPFS / AudioWorklet / microphone / SharedArrayBuffer behaviour in a real browser, or when an E2E run fails or hangs. Holds every Playwright trap this repo has already paid for."
 ---
 
 # Browser audio E2E (Playwright, Chromium + WebKit)

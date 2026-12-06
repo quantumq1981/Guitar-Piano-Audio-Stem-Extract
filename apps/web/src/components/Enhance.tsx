@@ -34,6 +34,8 @@ interface Source {
 }
 
 interface Rendered {
+  /** The exact settings object this audio was rendered from (compared by identity with history.present). */
+  readonly settings: EnhanceSettings;
   readonly channels: Float32Array[];
   readonly report: RenderReport;
   readonly bins: Float32Array;
@@ -79,6 +81,10 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
   const player = useRef<AbPlayer | null>(null);
   const recorder = useRef<MicRecorder | null>(null);
   const renderSeq = useRef(0);
+  /** Bumped by every releaseSession(): a load that resolves after it must not allocate anything. */
+  const sessionGen = useRef(0);
+  /** A microphone start is pending (permission prompt open): blocks a second start. */
+  const [micStarting, setMicStarting] = useState(false);
   const renderTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEdit = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   /** Auto Enhance asks for B before B exists: switch once the first render lands. */
@@ -88,6 +94,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
   const releaseSession = useCallback(() => {
     if (renderTimer.current) clearTimeout(renderTimer.current);
     renderSeq.current++;
+    sessionGen.current++;
     client.current?.dispose();
     client.current = null;
     player.current?.dispose();
@@ -97,7 +104,9 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
     setSideState('original');
   }, []);
   useEffect(() => () => {
-    recorder.current?.cancel();
+    const r = recorder.current;
+    recorder.current = null; // marks a pending start as cancelled for startRecording's own checks
+    r?.cancel();
     releaseSession();
   }, [releaseSession]);
 
@@ -141,8 +150,10 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
     setHistory(null);
     setRendered(null);
     setPhase({ kind: 'loading', what: 'Decoding…' });
+    const gen = sessionGen.current;
     try {
       const loaded = await loadRecording(blob, name);
+      if (gen !== sessionGen.current) return; // screen left or another file chosen while decoding
       const { channels, sampleRate } = loaded.recording;
       const p = new AbPlayer();
       p.onEnded = () => {
@@ -167,6 +178,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
       setPlan(planTreatment(rep, 'master'));
       setPhase({ kind: 'ready' });
     } catch (e) {
+      if (gen !== sessionGen.current) return; // superseded: whoever bumped the generation owns the state now
       releaseSession();
       setSource(null);
       setPhase({ kind: 'empty' });
@@ -181,9 +193,13 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
   };
 
   const startRecording = async () => {
+    if (recorder.current) return; // a start is already pending or a take is running
     setError(null);
     setWarning(null);
     const r = new MicRecorder();
+    // Tracked before the permission prompt, so unmounting can cancel a start that has not resolved.
+    recorder.current = r;
+    setMicStarting(true);
     r.onStop = (e) => {
       recorder.current = null;
       if (e.blob.size === 0) {
@@ -198,11 +214,15 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
     };
     try {
       await r.start();
-      recorder.current = r;
+      if (recorder.current !== r) return;
       setRec({ elapsed: 0, levelDb: Number.NEGATIVE_INFINITY, peakHold: Number.NEGATIVE_INFINITY });
       setPhase({ kind: 'recording' });
     } catch (e) {
+      if (recorder.current !== r) return; // cancelled (screen left): nothing to report
+      recorder.current = null;
       setError(micErrorMessage((e as { name?: string }).name ?? ''));
+    } finally {
+      if (recorder.current === r || recorder.current === null) setMicStarting(false);
     }
   };
 
@@ -220,7 +240,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
       });
       if (seq !== renderSeq.current || player.current !== p) return; // superseded
       p.setBuffer('enhanced', toAudioBuffer(p.context, out.channels, source?.sampleRate ?? p.context.sampleRate));
-      setRendered({ channels: out.channels, report: out.report, bins: peakBins(out.channels, BINS) });
+      setRendered({ settings, channels: out.channels, report: out.report, bins: peakBins(out.channels, BINS) });
       setRendering(null);
       if (wantEnhanced.current) {
         wantEnhanced.current = false;
@@ -237,6 +257,8 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
   const present = history?.present ?? null;
   useEffect(() => {
     if (!present) return;
+    // Invalidate at once, not when the debounce fires: an in-flight render of older settings is now stale.
+    renderSeq.current++;
     if (renderTimer.current) clearTimeout(renderTimer.current);
     renderTimer.current = setTimeout(() => void runRender(present), RENDER_DEBOUNCE_MS);
     return () => {
@@ -270,6 +292,9 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
     setHistory((h) => (h === null ? startHistory(s) : coalesce && h.past.length > 0 ? { ...h, present: s } : pushSettings(h, s)));
   };
 
+  /** Export only audio rendered from the settings shown now (not a stale or failed re-render). */
+  const renderedCurrent = rendered !== null && present !== null && rendered.settings === present && rendering === null;
+
   // ── transport ──
   const setSide = (s: Side) => {
     player.current?.setSide(s);
@@ -290,7 +315,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
 
   // ── export / hand-off ──
   const exportEnhanced = () => {
-    if (!rendered || !source) return;
+    if (!renderedCurrent || !rendered || !source) return;
     downloadBlob(recordingToWav(rendered.channels, source.sampleRate, bits), `${baseName(source.name)} - enhanced${bits === 24 ? ' (24-bit)' : ''}.wav`);
   };
   const splitCleaned = async () => {
@@ -347,7 +372,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
             <p className="muted">Record with the microphone or import one file (WAV, MP3, M4A, FLAC). Drop a file here on a computer.</p>
           )}
           <div className="enhance-actions">
-            <button type="button" className="button button--primary" onClick={() => void startRecording()} disabled={busy}>
+            <button type="button" className="button button--primary" onClick={() => void startRecording()} disabled={busy || micStarting}>
               <span className="rec-dot" aria-hidden="true" /> {source ? 'Record a new take' : 'Record'}
             </button>
             <label className="button button--secondary file-pick">
@@ -520,7 +545,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
               ))}
             </fieldset>
             <div className="enhance-actions">
-              <button type="button" className="button button--primary" disabled={!rendered || !!rendering} onClick={exportEnhanced}>
+              <button type="button" className="button button--primary" disabled={!renderedCurrent} onClick={exportEnhanced}>
                 <Icon name="save" /> Save enhanced WAV
               </button>
               {source.recordedBlob && (

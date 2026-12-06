@@ -19,6 +19,8 @@ export class MicRecorder {
   #startedAt = 0;
   #limitTimer: ReturnType<typeof setTimeout> | null = null;
   #interrupted = false;
+  /** Set by cancel(); a start() still waiting on permission then releases what it gets. */
+  #cancelled = false;
   #buf = new Float32Array(2048);
   onStop: ((e: RecorderEvent) => void) | null = null;
 
@@ -29,9 +31,16 @@ export class MicRecorder {
   /** Throws a DOMException-like error whose `name` maps through core `micErrorMessage`. */
   async start(): Promise<void> {
     if (!MicRecorder.supported()) throw Object.assign(new Error('unsupported'), { name: 'unsupported' });
-    this.#stream = await navigator.mediaDevices.getUserMedia({
+    if (this.#cancelled || this.#stream) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } },
     });
+    if (this.#cancelled) {
+      // Cancelled while the permission prompt was open (screen left): never start capturing.
+      stream.getTracks().forEach((t) => t.stop());
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    }
+    this.#stream = stream;
     try {
       this.#ctx = new AudioContext();
       this.#analyser = this.#ctx.createAnalyser();
@@ -91,6 +100,7 @@ export class MicRecorder {
 
   /** Stops without delivering anything. */
   cancel(): void {
+    this.#cancelled = true;
     this.onStop = null;
     this.stop();
   }

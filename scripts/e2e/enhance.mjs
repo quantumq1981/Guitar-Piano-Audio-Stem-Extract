@@ -132,6 +132,19 @@ const humRatio = (x) => toneAmp(x, 60, SR + 4410, 2 * SR - 4410) / toneAmp(x, 22
 const humDrop = 20 * Math.log10(humRatio(saved.channels[0]) / humRatio(faulty[0]));
 check(humDrop < -20, `hum relative to the music dropped ${humDrop.toFixed(1)} dB`);
 
+console.log('Export follows the settings shown (Codex, PR #42)');
+const save = page.getByRole('button', { name: 'Save enhanced WAV' });
+await page.evaluate(() => {
+  const el = document.getElementById('wet');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '0.5');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
+check(await save.isDisabled(), 'Save is disabled the moment a control changes (no export of the previous render)');
+await page.waitForFunction(() => !document.querySelector('.enhance-progress') && !document.evaluate("//button[contains(., 'Save enhanced WAV')]", document, null, 9, null).singleNodeValue?.disabled, null, { timeout: 60_000 });
+check(true, 'and enabled again once the new settings are rendered');
+await page.getByRole('button', { name: 'Undo' }).click();
+await page.locator('.enhance-progress').waitFor({ state: 'detached', timeout: 60_000 }).catch(() => undefined);
+
 console.log('Reset to original');
 await page.getByRole('button', { name: 'Reset to original' }).click();
 check((await page.getByRole('radio', { name: 'A · Original' }).getAttribute('aria-checked')) === 'true', 'reset returns to the original');
@@ -181,6 +194,46 @@ if (shots) {
   await page.screenshot({ path: join(shots, `enhance-phone-${useWebkit ? 'webkit' : 'chromium'}.png`), fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.screenshot({ path: join(shots, `enhance-desktop-${useWebkit ? 'webkit' : 'chromium'}.png`), fullPage: true });
+}
+
+console.log('Leaving the screen while work is pending (Codex, PR #42)');
+{
+  const p3 = await ctx.newPage();
+  p3.on('pageerror', (e) => errors.push(e.message));
+  await p3.addInitScript(() => {
+    // Count audio contexts, and make file reads slow, so Back lands mid-decode.
+    const AC = window.AudioContext;
+    window.__contexts = 0;
+    window.AudioContext = class extends AC { constructor(...a) { super(...a); window.__contexts++; } };
+    const ab = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () { return new Promise((r) => setTimeout(r, 1500)).then(() => ab.call(this)); };
+  });
+  await p3.goto(`${origin}/#enhance`);
+  await p3.locator('.enhance-source input[type=file]').setInputFiles(faultyPath);
+  await p3.getByText('Decoding').first().waitFor();
+  await p3.getByRole('button', { name: 'Back' }).click();
+  await p3.waitForTimeout(3000);
+  check((await p3.evaluate(() => window.__contexts)) === 0, 'Back during decoding: no player or worker is created afterwards');
+  await p3.close();
+}
+if (!useWebkit) {
+  const p4 = await ctx.newPage();
+  p4.on('pageerror', (e) => errors.push(e.message));
+  await p4.addInitScript(() => {
+    // A permission prompt the user answers 1.5 s later, after leaving the screen.
+    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.__streams = [];
+    navigator.mediaDevices.getUserMedia = (c) => new Promise((r) => setTimeout(r, 1500)).then(() => gum(c)).then((s) => (window.__streams.push(s), s));
+  });
+  await p4.goto(`${origin}/#enhance`);
+  await p4.getByRole('button', { name: 'Record', exact: true }).click();
+  check(await p4.getByRole('button', { name: 'Record', exact: true }).isDisabled(), 'Record is disabled while the permission request is pending');
+  await p4.getByRole('button', { name: 'Back' }).click();
+  await p4.waitForTimeout(2500);
+  const live = await p4.evaluate(() => window.__streams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === 'live').length);
+  const got = await p4.evaluate(() => window.__streams.length);
+  check(got === 1 && live === 0, `permission granted after leaving: the microphone is released (${got} stream, ${live} live tracks)`);
+  await p4.close();
 }
 
 console.log('Hand-off to stem splitting');

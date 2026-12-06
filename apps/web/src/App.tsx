@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Nav } from '@stemsplit/core';
 import { REASON_COPY, formatBytes, scopeChoices, scopeOption, screenFor } from '@stemsplit/core';
 import { ChooseStems } from './components/ChooseStems.tsx';
+import { Enhance } from './components/Enhance.tsx';
 import { MixerCheck } from './components/MixerCheck.tsx';
 import { GpuDiagnostics } from './components/GpuDiagnostics.tsx';
 import { Home } from './components/Home.tsx';
@@ -14,7 +15,8 @@ import { Working } from './components/Working.tsx';
 import { BUSY_PHASES, useSeparation } from './session.ts';
 
 const DIAGNOSTICS_HASH = '#diagnostics';
-const initialNav = (): Nav => (location.hash === DIAGNOSTICS_HASH ? 'diagnostics' : 'auto');
+const ENHANCE_HASH = '#enhance';
+const initialNav = (): Nav => (location.hash === DIAGNOSTICS_HASH ? 'diagnostics' : location.hash === ENHANCE_HASH ? 'enhance' : 'auto');
 
 /**
  * One screen at a time (core `screenFor`): home → choose → working → paused / stems. Device checks and the
@@ -28,7 +30,7 @@ export function App() {
 
   const setNav = (next: Nav) => {
     setNavState(next);
-    const hash = next === 'diagnostics' ? DIAGNOSTICS_HASH : '';
+    const hash = next === 'diagnostics' ? DIAGNOSTICS_HASH : next === 'enhance' ? ENHANCE_HASH : '';
     if (location.hash !== hash) history.replaceState(null, '', `${location.pathname}${location.search}${hash}`);
   };
   useEffect(() => {
@@ -39,6 +41,7 @@ export function App() {
   // A finished, paused or failed job brings the user to its outcome.
   useEffect(() => {
     if (BUSY_PHASES.has(s.phase.kind)) setNavState((n) => (n === 'diagnostics' ? n : 'auto'));
+    // (The enhance screen is left too: a job started from it — "split the cleaned version" — shows its progress.)
   }, [s.phase.kind]);
 
   const screen = screenFor({ phase: s.phase.kind, hasFile: s.file !== null, stored: s.stored?.state === 'busy' ? null : (s.stored?.state ?? null), nav });
@@ -52,7 +55,7 @@ export function App() {
   const replaces = s.stored && 'sourceName' in s.stored ? s.stored.sourceName : null;
 
   return (
-    <main className="app">
+    <main className={screen === 'enhance' ? 'app app--wide' : 'app'}>
       {screen === 'home' && (
         <Home
           stored={s.stored?.state === 'busy' ? null : s.stored}
@@ -67,6 +70,7 @@ export function App() {
           }}
           onDelete={() => void s.deleteStored()}
           onDiagnostics={() => setNav('diagnostics')}
+          onEnhance={() => setNav('enhance')}
           error={p.kind === 'error' && !s.file ? p.message : null}
           deviceWord={deviceWord}
           localOnly={!s.serverConfigured}
@@ -157,6 +161,17 @@ export function App() {
           ))}
           <StemMixer player={s.player.current} stems={p.stems} baseName={s.file?.name.replace(/\.[^.]+$/, '') ?? 'stems'} />
         </div>
+      )}
+
+      {screen === 'enhance' && (
+        <Enhance
+          onBack={() => setNav('home')}
+          splitDisabled={busy}
+          onSplit={(file) => {
+            setNav('auto');
+            void s.chooseFile(file);
+          }}
+        />
       )}
 
       {screen === 'diagnostics' && (

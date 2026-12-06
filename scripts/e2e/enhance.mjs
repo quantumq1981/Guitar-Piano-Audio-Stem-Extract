@@ -1,0 +1,196 @@
+/**
+ * The "Clean up & master" screen (#enhance) end to end, in the real built app.
+ *
+ * Writes deterministic WAV fixtures, then drives the page the way a person would:
+ * import → findings → Auto Enhance → play / A/B → bypass + undo → save WAV, and
+ * checks the saved file (rate, channels, bit depth, true peak, hum removed).
+ * Also: a silent file, a garbage file, microphone denied, and a real microphone
+ * take through Chromium's fake capture device.
+ *
+ *   npm run build:web && (cd apps/web && npx vite preview --port 4173)
+ *   NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/enhance.mjs http://localhost:4173 [--webkit] [--shots <dir>]
+ */
+import { createRequire } from 'node:module';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TruePeakMeter, decodeWav, encodeWav, toDb } from '../../packages/core/src/index.ts';
+
+const { chromium, webkit } = createRequire(import.meta.url)('playwright');
+const origin = process.argv[2] ?? 'http://localhost:4173';
+const useWebkit = process.argv.includes('--webkit');
+const shotsAt = process.argv.indexOf('--shots');
+const shots = shotsAt > 0 ? process.argv[shotsAt + 1] : null;
+let failures = 0;
+const check = (ok, what) => {
+  console.log(`  ${ok ? 'PASS' : 'FAIL'} ${what}`);
+  if (!ok) failures++;
+};
+
+// ── fixtures ──
+const SR = 44100;
+const dir = mkdtempSync(join(tmpdir(), 'enhance-e2e-'));
+let seed = 12345;
+const rand = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296) * 2 - 1;
+function faultyTake(seconds) {
+  const n = seconds * SR;
+  const l = new Float32Array(n);
+  const r = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    const on = Math.floor(t) % 2 === 0; // 1 s of "playing", 1 s of room
+    const music = on ? 0.25 * Math.sin(2 * Math.PI * 220 * t) + 0.15 * Math.sin(2 * Math.PI * 659 * t) + 0.08 * Math.sin(2 * Math.PI * 1760 * t) : 0;
+    const hum = 0.03 * Math.sin(2 * Math.PI * 60 * t) + 0.012 * Math.sin(2 * Math.PI * 120 * t);
+    l[i] = music + hum + 0.015 * rand() + 0.02;
+    r[i] = 0.9 * music + hum + 0.015 * rand() + 0.02;
+  }
+  return [l, r];
+}
+const faulty = faultyTake(8);
+const faultyPath = join(dir, 'faulty take.wav');
+writeFileSync(faultyPath, encodeWav(faulty, { sampleRate: SR, channels: 2, sampleFormat: 'pcm24' }));
+const silentPath = join(dir, 'silence.wav');
+writeFileSync(silentPath, encodeWav([new Float32Array(3 * SR)], { sampleRate: SR, channels: 1, sampleFormat: 'pcm16' }));
+const garbagePath = join(dir, 'not audio.mp3');
+writeFileSync(garbagePath, Buffer.from('this is not an mp3 file at all'.repeat(100)));
+
+function toneAmp(x, freq, from, to) {
+  let re = 0, im = 0;
+  for (let i = from; i < to; i++) {
+    const a = (2 * Math.PI * freq * i) / SR;
+    re += x[i] * Math.cos(a);
+    im -= x[i] * Math.sin(a);
+  }
+  return (2 * Math.hypot(re, im)) / (to - from);
+}
+
+// ── browser ──
+const engine = useWebkit ? webkit : chromium;
+const browser = await engine.launch(useWebkit ? {} : { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 390, height: 844 } });
+const page = await ctx.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+await page.goto(`${origin}/#enhance`);
+await page.getByRole('heading', { name: 'Start with a recording' }).waitFor();
+check(true, 'the #enhance screen opens');
+
+console.log('Import → analyse');
+await page.locator('.enhance-source input[type=file]').setInputFiles(faultyPath);
+await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+const titles = await page.locator('.finding strong').allInnerTexts();
+console.log(`    findings: ${titles.join(' | ')}`);
+check(titles.some((t) => t.includes('Mains hum (60 Hz)')), 'hum at 60 Hz is reported');
+check(titles.includes('DC offset'), 'DC offset is reported');
+check(titles.includes('Background noise'), 'background noise is reported');
+check(!titles.includes('Clipping'), 'no clipping is invented');
+if (shots) await page.screenshot({ path: join(shots, `enhance-analysis-${useWebkit ? 'webkit' : 'chromium'}.png`), fullPage: true });
+
+console.log('Auto Enhance');
+await page.getByRole('button', { name: 'Auto Enhance' }).click();
+await page.getByText('Measured on the enhanced audio').waitFor({ timeout: 60_000 });
+const explained = await page.locator('.explain li').allInnerTexts();
+check(explained.some((t) => t.startsWith('Hum removal')) && explained.some((t) => t.startsWith('Noise reduction')), 'the plan explains hum removal and noise reduction');
+const tpText = await page.locator('.facts div', { hasText: 'True peak' }).last().locator('dd').innerText();
+check(parseFloat(tpText) <= -0.99, `rendered true peak under the ceiling (${tpText})`);
+await page.waitForFunction(() => document.querySelector('.ab [aria-checked="true"]')?.textContent?.includes('Enhanced'));
+check(true, 'B (enhanced) is selected once the first render lands');
+
+console.log('Play and compare');
+await page.getByRole('button', { name: 'Play' }).click();
+await page.waitForTimeout(1200);
+const pos = await page.locator('.enhance-seek').inputValue();
+check(Number(pos) > 0.5, `playhead advances while playing (${Number(pos).toFixed(2)} s)`);
+await page.getByRole('radio', { name: 'A · Original' }).click();
+check((await page.getByRole('radio', { name: 'A · Original' }).getAttribute('aria-checked')) === 'true', 'A/B switches to the original');
+await page.getByRole('radio', { name: 'B · Enhanced' }).click();
+await page.getByRole('button', { name: 'Pause' }).click();
+
+console.log('Bypass, undo');
+const humStage = page.locator('fieldset.stage', { hasText: 'Hum removal' });
+await humStage.getByRole('checkbox').first().uncheck();
+check(await humStage.getByText('Bypassed').isVisible(), 'a stage can be bypassed');
+await page.getByRole('button', { name: 'Undo' }).click();
+check(await humStage.getByRole('checkbox').first().isChecked(), 'undo restores it');
+await page.locator('.enhance-progress').waitFor({ state: 'detached', timeout: 60_000 }).catch(() => undefined);
+await page.waitForTimeout(800);
+await page.locator('.enhance-progress').waitFor({ state: 'detached', timeout: 60_000 }).catch(() => undefined);
+
+console.log('Save WAV');
+const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save enhanced WAV' }).click()]);
+const savedPath = join(dir, download.suggestedFilename());
+await download.saveAs(savedPath);
+const saved = decodeWav(new Uint8Array(readFileSync(savedPath)));
+check(saved.format.sampleRate === SR && saved.channels.length === 2 && saved.format.sampleFormat === 'pcm24', `saved ${download.suggestedFilename()}: ${saved.format.sampleRate} Hz, ${saved.channels.length} ch, ${saved.format.sampleFormat}`);
+check(saved.channels[0].length === faulty[0].length, 'same length as the original (no latency, nothing trimmed)');
+const tp = new TruePeakMeter(2);
+tp.push(saved.channels, saved.channels[0].length);
+const tpDb = toDb(tp.result().truePeak);
+check(tpDb <= -0.95, `saved file true peak ${tpDb.toFixed(2)} dBTP (24-bit rounding allowed)`);
+// Hum measured in the 1 s "room" gaps, relative to the music level, so the output gain cancels out.
+const humRatio = (x) => toneAmp(x, 60, SR + 4410, 2 * SR - 4410) / toneAmp(x, 220, 4410, SR - 4410);
+const humDrop = 20 * Math.log10(humRatio(saved.channels[0]) / humRatio(faulty[0]));
+check(humDrop < -20, `hum relative to the music dropped ${humDrop.toFixed(1)} dB`);
+
+console.log('Reset to original');
+await page.getByRole('button', { name: 'Reset to original' }).click();
+check((await page.getByRole('radio', { name: 'A · Original' }).getAttribute('aria-checked')) === 'true', 'reset returns to the original');
+await page.getByRole('button', { name: 'Undo' }).click();
+check(true, 'and undo is still available');
+
+console.log('Silent and broken input');
+await page.locator('.enhance-source input[type=file]').setInputFiles(silentPath);
+await page.getByText('The recording is silent').waitFor({ timeout: 30_000 });
+check((await page.getByRole('button', { name: 'Auto Enhance' }).count()) === 0, 'a silent file is reported and not "enhanced"');
+await page.locator('.enhance-source input[type=file]').setInputFiles(garbagePath);
+await page.getByText('could not be decoded').waitFor({ timeout: 30_000 });
+check(true, 'a garbage file gives an understandable error');
+await page.getByRole('heading', { name: 'Start with a recording' }).waitFor();
+check(true, 'and the screen is usable again');
+
+if (!useWebkit) {
+  console.log('Microphone (fake device)');
+  await page.getByRole('button', { name: 'Record', exact: true }).click();
+  await page.getByRole('heading', { name: 'Recording', exact: true }).waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(2500);
+  const meter = Number(await page.locator('.enhance-meter meter').getAttribute('value'));
+  check(meter > -60, `input meter moves (${meter.toFixed(1)} dBFS)`);
+  check((await page.locator('.enhance-timer').innerText()).includes('0:0'), 'timer is shown');
+  await page.getByRole('button', { name: 'Stop and analyse' }).click();
+  await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+  check(await page.getByRole('button', { name: 'Save the raw take' }).isVisible(), 'a take is analysed, and the raw take can be saved');
+
+  console.log('Microphone denied');
+  const denied = await browser.newContext();
+  await denied.grantPermissions([]);
+  const p2 = await denied.newPage();
+  await p2.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('denied', 'NotAllowedError'));
+  });
+  await p2.goto(`${origin}/#enhance`);
+  await p2.getByRole('button', { name: 'Record', exact: true }).click();
+  await p2.getByText('Microphone access was refused').waitFor({ timeout: 10_000 });
+  check(true, 'permission denial explains what to do');
+  await denied.close();
+}
+
+if (shots) {
+  await page.locator('.enhance-source input[type=file]').setInputFiles(faultyPath);
+  await page.getByRole('button', { name: 'Auto Enhance' }).click();
+  await page.getByText('Measured on the enhanced audio').waitFor({ timeout: 60_000 });
+  await page.screenshot({ path: join(shots, `enhance-phone-${useWebkit ? 'webkit' : 'chromium'}.png`), fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.screenshot({ path: join(shots, `enhance-desktop-${useWebkit ? 'webkit' : 'chromium'}.png`), fullPage: true });
+}
+
+console.log('Hand-off to stem splitting');
+await page.goto(`${origin}/#enhance`);
+await page.locator('.enhance-source input[type=file]').setInputFiles(faultyPath);
+await page.getByRole('button', { name: 'Split the cleaned version into stems' }).click();
+await page.getByText('faulty take (cleaned).wav').first().waitFor({ timeout: 60_000 });
+check(!page.url().includes('#enhance'), 'the cleaned copy opens in the stem-splitting flow');
+
+check(errors.length === 0, `no uncaught page errors${errors.length ? `: ${errors.join('; ')}` : ''}`);
+await browser.close();
+console.log(failures === 0 ? 'ALL PASS' : `${failures} FAILED`);
+process.exit(failures === 0 ? 0 : 1);

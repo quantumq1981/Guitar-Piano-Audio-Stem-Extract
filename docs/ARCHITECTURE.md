@@ -115,6 +115,38 @@ htdemucs_6s does not enforce Σ stems = mix. On raw single segments, Σ stems vs
 
 ---
 
+### 2.6 Clean up, enhance and master one recording (`#enhance`)
+
+One mono or stereo recording per pass, recorded or imported, processed entirely on the device. It
+complements separation rather than sitting beside it: the same core analysis and renderer produce a
+**pre-separation cleanup** (`planTreatment(report, 'pre-separation')`), and "Split the cleaned
+version into stems" hands that WAV to the normal flow. No server path exists for this feature and
+none is needed: one stereo minute at 44.1 kHz analyses in 1.2 s and renders (hum + de-noise + output) in 3.0 s in Node 22 on one core of this 4 vCPU box [M]; a phone will be slower, and the UI shows per-stage progress.
+
+| Layer | Where | What |
+|---|---|---|
+| Analysis | `packages/core/src/enhance/analyze.ts` | peaks + 4× true peak, BS.1770 loudness/LRA, DC, clip plateaus, hum lines (persistence ≥ 70 % of frames), noise floor of the DC/hum-cleaned mix (p10 of 50 ms RMS, only when the quiet frames are steady), tonal balance per octave vs a pink reference, L/R correlation and balance |
+| Plan | `enhance/plan.ts` | measured findings → bounded settings + one sentence per stage; `ENHANCE_BOUNDS` is also the UI's slider range |
+| Render | `enhance/render.ts` | DC → HPF → hum notches → √Hann STFT de-noise → RBJ EQ → compressor → stereo → dry/wet → loudness gain → look-ahead limiter → true-peak trim |
+| History | `enhance/history.ts` | undo/redo of settings (the source is never in it) |
+| Worker | `apps/web/src/audio/enhance.worker.ts` + `enhance-client.ts` | holds the original and its analysis; a re-render sends settings only |
+| Capture | `audio/mic-recorder.ts` | MediaRecorder, voice processing off, analyser meter, keeps a take on interruption; no live monitoring |
+| A/B | `audio/ab-player.ts` | both versions on one clock, gain-switched (15 ms), optional loudness match |
+| UI | `components/Enhance.tsx` | record/import/drop → findings → Auto Enhance → per-stage bypass/adjust → WAV |
+
+Guardrails (all enforced in core, tested): EQ boost ≤ +3 dB, cut ≥ −6 dB (planner ≤ 4 dB); de-noise
+is a floored gain, ≤ 12 dB (planner ≤ 10); HPF ≤ 90 Hz; ratio ≤ 3:1; output gain ≤ +12 dB and never
+more than 4 dB of limiting — loudness is given up instead. The true-peak ceiling (default −1 dBTP) is
+enforced on every render, even with the output stage off. Every stage is zero-latency offline, so the
+render is sample-aligned with the source (dry/wet and A/B are exact; tests assert same length).
+
+Honest limits: clipping is reported, not repaired (no declipper); sibilance gets a static cut, not a
+dynamic de-esser; the de-noiser learns only stationary noise and only when there are quiet passages;
+tonal findings are heuristics against a pink reference and are labelled "estimate". Non-WAV input is
+decoded at 44.1 kHz (Web Audio hides a compressed file's native rate); WAV keeps its own rate. Export
+is WAV only (no licensed MP3 encoder ships). This is an assistive starting point, not a mastering
+engineer: there is no ML here, only measured features driving bounded DSP.
+
 ## 3. Model inventory (deliverable 2)
 
 | Registry id | Role | Hub repo / file | Bytes | sha256 | CPU | WASM | WebGPU | Tiers | Status |

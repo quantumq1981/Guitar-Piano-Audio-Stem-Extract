@@ -57,7 +57,7 @@ describe('screenFor', () => {
 
   it('shows the running job whatever the user asked for', () => {
     for (const phase of BUSY_FLOW_PHASES) {
-      for (const nav of ['auto', 'home', 'stored', 'diagnostics'] as const) expect(at(phase, { nav, hasFile: true })).toBe('working');
+      for (const nav of ['auto', 'home', 'stored', 'diagnostics', 'enhance'] as const) expect(at(phase, { nav, hasFile: true })).toBe('working');
     }
   });
 
@@ -81,6 +81,8 @@ describe('screenFor', () => {
     expect(at('idle', { nav: 'stored', stored: 'unusable' })).toBe('home');
     expect(at('idle', { nav: 'stored', stored: null })).toBe('home'); // deleted meanwhile
     expect(at('ready', { nav: 'diagnostics' })).toBe('diagnostics');
+    expect(at('ready', { nav: 'enhance' })).toBe('enhance');
+    expect(at('idle', { nav: 'enhance', hasFile: true })).toBe('enhance');
   });
 });
 

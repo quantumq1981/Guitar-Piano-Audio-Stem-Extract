@@ -50,10 +50,12 @@ export type Screen =
   /** Stems held in memory for the mixer (desktop device path, or the server). */
   | 'player'
   /** Device checks and the experimental model card. */
-  | 'diagnostics';
+  | 'diagnostics'
+  /** Clean up, enhance and master one recording (independent of separation). */
+  | 'enhance';
 
 /** Where the user asked to go. `auto` follows the session. */
-export type Nav = 'auto' | 'home' | 'stored' | 'diagnostics';
+export type Nav = 'auto' | 'home' | 'stored' | 'diagnostics' | 'enhance';
 
 export type StoredState = 'complete' | 'stopped' | 'unusable' | null;
 
@@ -73,6 +75,8 @@ export function screenFor({ phase, hasFile, stored, nav }: ScreenInput): Screen 
   switch (nav) {
     case 'diagnostics':
       return 'diagnostics';
+    case 'enhance':
+      return 'enhance';
     case 'home':
       return 'home';
     case 'stored':

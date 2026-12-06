@@ -8,6 +8,7 @@
 - `packages/server` — Tier 1: onnxruntime-node runner, FFmpeg adapters, pipeline, file-backed JobStore, FIFO worker,
   node:http API, CLI (`src/cli.ts`). `scripts/` holds measurement tools (mem-probe, compare-models, segment-consistency).
 - `apps/web` — Tier 2 React PWA: capability probe, inference worker (onnxruntime-web), server client, stem player, SW.
+- `packages/core/src/enhance/` — adaptive cleanup/enhance/master engine (analysis → bounded plan → offline render), UI `#enhance`.
 - `docs/ARCHITECTURE.md` (design + measured numbers), `docs/API.md` (contract). `scripts/fold_webgpu.py`, `scripts/e2e/`.
 - Mobile inference: on-device separation runs in the main app (phones/tablets on the disk path since 2026-11-26); the experimental
   card stays for device tests. `docs/MOBILE-INFERENCE-DEVELOPMENT.md` is the handoff ("Stage V"); read it first.
@@ -15,7 +16,21 @@
   live-memory simulator; tests `python -m unittest scripts/test_mobile_memory.py`), `scripts/mobile_fixture.py` (licence-free
   six-stem music fixture), `scripts/mobile-webgpu-check.mjs` (Chromium WASM/WebGPU gate), `scripts/measure_input_scale.py` (what a scalar before inference changes, and why), `.github/workflows/mobile-graph.yml`.
 
+## Before opening or updating a pull request (every time)
+Codex reviews every PR here, and its 15 findings so far (PRs #16–#42) were all of four kinds that tests
+and typecheck had passed: async work outliving its screen (9), one value with two sources (3), NaN
+vanishing in a comparison (1), and strings/argv another program parses (2). None was a DSP error. So:
+1. `git fetch origin main && npm run pr:check` — typecheck, whole suite, production build, then
+   `scripts/ci/pr-risk.mjs`, which names the checklist sections the diff touches (a pointer, not a gate).
+2. Work `.claude/skills/pre-pr-review/SKILL.md` for those sections — and §1 for ANY `apps/web/src` change.
+   Each real case gets a fix and a test shown to FAIL with the fix stashed.
+3. Fill the PR template's "Pre-PR review" lines. Push every commit before opening the PR (they merge in minutes).
+Project skills in `.claude/skills/`: `pre-pr-review`, `browser-audio-e2e`, `model-artifact-change`,
+`audio-mastering-engineer`, `dsp-restoration-algorithms`, `ios-device-check`. Each cites only code and
+measurements that exist in this repo; keep them true when the code moves (they are reviewed like code).
+
 ## Commands
+- `npm run pr:check` (pre-PR gate, see above) · `npm run pr:risk [base]` (risk scan only)
 - `npm test` (vitest, all workspaces) · `npm run typecheck` (tsc 7 strict, per package) · `npm run build:web`
 - `npm run models:fetch` → `models/htdemucs_6s-stage4.onnx` + `models/candidate-memory.onnx.data` (gitignored, both sha256-pinned)
 - Real separation: `node packages/server/src/cli.ts separate <file> --scope guitar --format wav24`
@@ -81,6 +96,8 @@
   drops it BEFORE creating the session (the two memory phases must not overlap). A new run's stored predecessor counts as free space.
 - From-disk mixer E2E: `scripts/e2e/disk-mixer.mjs` (see the status below). The page must be cross-origin isolated or
   `SharedArrayBuffer` is absent and the mixer refuses to start; `vite preview` sets the headers, GitHub Pages needs the SW.
+- Enhance E2E: `npm run build:web`, `vite preview --port 4173`, then
+  `NODE_PATH=/opt/node-tools/node_modules node scripts/e2e/enhance.mjs http://localhost:4173 [--webkit] [--shots <dir>]`.
 - Disk-path E2E: `VITE_MODEL_MIRROR=/__models` build + model under `dist/__models/`, server-CLI references under `dist/__ref/<scope>/`,
   `vite preview`, then `node scripts/e2e/device-disk-run.mjs http://localhost:4173 <clip.wav> [--webkit]`.
 - Every job status change goes through `transition()`; never assign `status` directly.
@@ -105,7 +122,39 @@
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-05, latest) — beat grid, click and bar loops (review item #9), now in both mixers
+## Status (2026-12-06, latest) — adaptive cleanup / enhancement / mastering (`#enhance`)
+
+A second, independent tool on the home screen: **Clean up & master a recording** (`#enhance`). One mono or stereo
+take, recorded (MediaRecorder, voice processing off, meter, interruption keeps the take) or imported/dropped, then
+analyse → Auto Enhance → A/B (loudness-matched, one clock) → per-stage bypass/adjust, undo/redo, dry/wet, reset →
+WAV 16/24-bit at the processing rate. Nothing is uploaded. Design and guardrails: `docs/ARCHITECTURE.md` §2.6.
+
+- Core `packages/core/src/enhance/`: `analyze.ts` (findings carry `basis: measured | heuristic` and `treatable`),
+  `plan.ts` (`ENHANCE_BOUNDS` = the UI slider ranges; `planTreatment(report, 'master' | 'pre-separation')`),
+  `render.ts` (offline, zero-latency chain; the true-peak ceiling is enforced on EVERY render), `history.ts`,
+  `limits.ts` (input limits + mic error copy), `biquad.ts` (RBJ). Tests `packages/core/test/enhance.test.ts` (32).
+- Web: `audio/enhance.worker.ts` + `enhance-client.ts` (worker holds the original; re-render sends settings only),
+  `audio/enhance-io.ts` (WAV via core codec at its own rate; other formats via OfflineAudioContext at 44.1 kHz),
+  `audio/mic-recorder.ts`, `audio/ab-player.ts`, `components/Enhance.tsx`. Core flow gained `Nav`/`Screen` `'enhance'`.
+- **Pre-separation**: "Split the cleaned version into stems" renders the `pre-separation` plan (DC, rumble ≤ 35 Hz,
+  hum, strong steady noise ≤ 6 dB, dead/inverted channel; no EQ/compression/level) and hands the WAV to `chooseFile`.
+- Invariants: the noise floor and the de-noiser's profile are measured AFTER DC + hum removal (the renderer's order);
+  measuring the raw mix read hum as "background noise" (found by the E2E: −30 dBFS reported, −55.7 real). Tonal
+  balance is not judged when the 450–2500 Hz reference band holds < 1 % of the energy. Clipping is report-only.
+- Lifetime invariants (Codex, PR #42): a mic start is in `recorder` BEFORE the permission prompt and `MicRecorder.cancel()`
+  stops a stream granted later; a load re-checks `sessionGen` after decoding; Save exports only when
+  `rendered.settings === history.present` (an edit invalidates an in-flight render at once, not after the debounce).
+  `enhance.mjs` pins all three (each fails on the code before the fix).
+  Found by running `pre-pr-review` on its own branch: Split re-checks `sessionGen` after its render (a new file
+  meanwhile got the old session's "disposed" error), `runRender` takes the recording's rate, never the
+  context's, and the processing-error notice is shown before Auto Enhance too (a Split failure was invisible).
+- E2E `scripts/e2e/enhance.mjs` (import, findings, Auto Enhance, play, A/B, bypass/undo, saved-WAV checks incl.
+  hum −44.9 dB and true peak, reset, silent/garbage files, fake-device mic take, mic denied, split hand-off):
+  ALL PASS in Chromium and WebKit (WebKit skips the mic parts). `--shots <dir>` writes phone + desktop screenshots.
+- Measured [M]: 60 s stereo 44.1 kHz analyses in 1.2 s, renders (hum + de-noise + output) in 3.0 s (Node, 1 core).
+- Not done: declipping, a dynamic de-esser, MP3 export (no licensed encoder), live monitoring, a physical-phone run.
+
+## Status (2026-12-05) — beat grid, click and bar loops (review item #9), now in both mixers
 
 The from-disk mixer gains a **Beats** card under the tempo card (`components/BeatControls.tsx`): "Find the beats"
 (explicit, because it downloads 10.5 MB once), then BPM and meter, a click with its own level, and "loop 1/2/4/8 bars

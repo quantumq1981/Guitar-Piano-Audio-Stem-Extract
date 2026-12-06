@@ -20,7 +20,9 @@
     "separate": "node packages/server/src/cli.ts separate",
     "models:fetch": "node packages/server/src/cli.ts models fetch",
     "bench": "node packages/server/src/cli.ts bench",
-    "e2e:browser": "node scripts/e2e/browser-smoke.mjs"
+    "e2e:browser": "node scripts/e2e/browser-smoke.mjs",
+    "pr:risk": "node scripts/ci/pr-risk.mjs",
+    "pr:check": "npm run typecheck && npm test && VITE_BASE=/Guitar-Piano-Audio-Stem-Extract/ npm run build:web && node scripts/ci/pr-risk.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

@@ -4,13 +4,14 @@ import { Icon, Notice, mb } from './ui.tsx';
 const ACCEPT = 'audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg';
 
 /** Start screen: pick a song, and see what is saved on this device. */
-export function Home({ stored, onFile, onOpenStored, onResume, onDelete, onDiagnostics, error, deviceWord, localOnly }: {
+export function Home({ stored, onFile, onOpenStored, onResume, onDelete, onDiagnostics, onEnhance, error, deviceWord, localOnly }: {
   stored: StoredDeviceRun | null;
   onFile: (file: File | null) => void;
   onOpenStored: () => void;
   onResume: () => void;
   onDelete: () => void;
   onDiagnostics: () => void;
+  onEnhance: () => void;
   /** A failure with no song chosen (e.g. a resume that failed). */
   error: string | null;
   /** "phone", "tablet" or "computer". */
@@ -43,6 +44,17 @@ export function Home({ stored, onFile, onOpenStored, onResume, onDelete, onDiagn
       </section>
 
       {error && <Notice tone="problem" title="That didn’t work">{error}</Notice>}
+
+      <a className="row-card" href="#enhance" onClick={(e) => (e.preventDefault(), onEnhance())}>
+        <span className="row-card__icon" aria-hidden="true">
+          <Icon name="note" />
+        </span>
+        <span className="row-card__text">
+          <span className="row-card__title">Clean up &amp; master a recording</span>
+          <span className="row-card__meta">Record or import · fix noise, hum and level · on this {deviceWord}</span>
+        </span>
+        <Icon name="chevron" />
+      </a>
 
       {stored && (
         <section className="stack">

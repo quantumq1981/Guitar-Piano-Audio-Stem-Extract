@@ -1,6 +1,6 @@
 ---
 name: model-artifact-change
-description: Change, add, re-export, re-quantise or roll back an ONNX model artifact in this repo (the separation graph in packages/core/src/models/registry.ts, the beat model in beat-model.ts, or the experimental mobile graphs), or change anything that alters separation output bits (input scaling, overlap, stem order, session options). Use for "new model", "swap the model", "fp16", "fold the graph", "update the sha", "parity", "re-export beat model", "rollback model". Encodes the registry + sha256 + parity + all-tiers rule.
+description: "Change, add, re-export, re-quantise or roll back an ONNX model artifact in this repo (the separation graph in packages/core/src/models/registry.ts, the beat model in beat-model.ts, or the experimental mobile graphs), or change anything that alters separation output bits (input scaling, overlap, stem order, session options). Use for \"new model\", \"swap the model\", \"fp16\", \"fold the graph\", \"update the sha\", \"parity\", \"re-export beat model\", \"rollback model\". Encodes the registry + sha256 + parity + all-tiers rule."
 ---
 
 # Changing a model artifact

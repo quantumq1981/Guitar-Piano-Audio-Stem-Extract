@@ -1,6 +1,6 @@
 ---
 name: ios-device-check
-description: Run this PWA's on-device checks in a real iOS Safari (Limrun cloud iOS Simulator through the Limrun MCP tools) and record the results as measured numbers — the #diagnostics mixer self-check, the Stage IV model card, the enhance screen. Use when a change touches audio-thread code, OPFS, AudioWorklet, WASM, microphone, or anything CLAUDE.md marks "not measured on iOS", or when asked to "test on iPhone / iOS / Safari".
+description: "Run this PWA's on-device checks in a real iOS Safari (Limrun cloud iOS Simulator through the Limrun MCP tools) and record the results as measured numbers — the #diagnostics mixer self-check, the Stage IV model card, the enhance screen. Use when a change touches audio-thread code, OPFS, AudioWorklet, WASM, microphone, or anything CLAUDE.md marks \"not measured on iOS\", or when asked to \"test on iPhone / iOS / Safari\"."
 ---
 
 # iOS device check (simulator first, the owner's iPhone second)

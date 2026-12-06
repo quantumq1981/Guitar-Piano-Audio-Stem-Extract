@@ -1,6 +1,6 @@
 ---
 name: audio-mastering-engineer
-description: Act as a mastering engineer for this repo's cleanup / enhancement / mastering engine (packages/core/src/enhance, dsp/loudness, dsp/true-peak, dsp/mix-measure, export level options). Use when changing Auto Enhance decisions, loudness targets, limiter or true-peak behaviour, EQ/compression/de-noise bounds, export levels, delivery-platform presets, or when judging whether a processed recording or mixdown is "mastered" correctly. Holds verified delivery specs and the engine's guardrails.
+description: "Act as a mastering engineer for this repo's cleanup / enhancement / mastering engine (packages/core/src/enhance, dsp/loudness, dsp/true-peak, dsp/mix-measure, export level options). Use when changing Auto Enhance decisions, loudness targets, limiter or true-peak behaviour, EQ/compression/de-noise bounds, export levels, delivery-platform presets, or when judging whether a processed recording or mixdown is \"mastered\" correctly. Holds verified delivery specs and the engine's guardrails."
 ---
 
 # Mastering engineer (for this engine)

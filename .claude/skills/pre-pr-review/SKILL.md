@@ -1,6 +1,6 @@
 ---
 name: pre-pr-review
-description: Review this repo's own diff the way Codex does, BEFORE pushing a branch or opening/updating a pull request. Use whenever work is about to be committed for a PR, when asked to "review before PR", "check this before pushing", "why does Codex keep finding bugs", or after any change to apps/web components, workers, audio, OPFS storage, CLI/scripts argument parsing, parity tooling or stored-run formats. Built from all 15 Codex findings on PRs #16–#42.
+description: "Review this repo's own diff the way Codex does, BEFORE pushing a branch or opening/updating a pull request. Use whenever work is about to be committed for a PR, when asked to \"review before PR\", \"check this before pushing\", \"why does Codex keep finding bugs\", or after any change to apps/web components, workers, audio, OPFS storage, CLI/scripts argument parsing, parity tooling or stored-run formats. Built from all 15 Codex findings on PRs #16–#42."
 ---
 
 # Pre-PR review (Codex-proof checklist)

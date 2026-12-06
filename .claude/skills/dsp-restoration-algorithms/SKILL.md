@@ -1,6 +1,6 @@
 ---
 name: dsp-restoration-algorithms
-description: Design and implement audio restoration DSP for this repo's enhance engine — declipping, a dynamic de-esser, transient/click repair, better broadband de-noising — as pure, headless-testable TypeScript in packages/core/src/enhance. Use when adding a restoration stage, when a finding is "report-only" and should become treatable, or when asked how to repair clipping, sibilance, clicks or noise. Gives the algorithm, its parameters and bounds, and the test oracle for each.
+description: "Design and implement audio restoration DSP for this repo's enhance engine — declipping, a dynamic de-esser, transient/click repair, better broadband de-noising — as pure, headless-testable TypeScript in packages/core/src/enhance. Use when adding a restoration stage, when a finding is \"report-only\" and should become treatable, or when asked how to repair clipping, sibilance, clicks or noise. Gives the algorithm, its parameters and bounds, and the test oracle for each."
 ---
 
 # Restoration algorithms (offline, float64 state, zero added latency)

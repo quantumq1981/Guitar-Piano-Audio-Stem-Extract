@@ -142,6 +142,11 @@ synthetic stems at 50 % / +3 st (the stretcher's WASM inside the worklet; the pl
 count-in over a synthetic 120 BPM grid (the playhead must hold one bar), because those are the parts a phone could
 differ on and the card is the only thing a phone runs without stored stems. `disk-mixer.mjs` Part C asserts both lines
 (Chromium, WebKit: 0.50 s/s, held); an injected "count-in ignored" fails it.
+**iOS Simulator [M, 2026-12-06]**: the card on the live Pages build (deploy of PR #40's merge) in iOS Safari
+(Limrun cloud simulator, normal tab): "Works on this device" — 44 100 Hz context, 3 stems on one clock, end reached,
+**stretcher 0.50 s/s at 50 % / +3 st, count-in held one bar, 0 dropouts**. So the stretcher's WASM instantiates
+inside an iOS AudioWorklet. Still not measured: physical iPhone hardware (simulator = real iOS WebKit on Mac CPU/audio),
+and threaded beat finding on iOS (needs stems; the separation model's WASM runs there, at 1 thread).
 **Bar lines on the waveforms [2026-12-05]**: core `waveformMarks` places a line per bar in bin units, thinned to every
 2nd/4th/8th… bar until lines are ≥ 8 of the 160 bins apart (~7 px on a 140 px phone row; 4 bins read as a texture in
 the screenshot), plus the loop's span. `StoredStems` keeps the grid it gets from `BeatControls` and draws both on every
@@ -223,7 +228,7 @@ The from-disk mixer plays at 50–150 % speed and −12…+12 semitones (`Practi
   reading past the epoch); `scripts/e2e/disk-mixer.mjs` Part E (built worklet, offline: +3 st → 524.5 Hz for 523.3,
   drums stay 220 Hz, click at 0.670 s for 0.667, playhead 1.499 s after 2 s at 0.75×, 0 underrun) and new Part B checks
   (realtime clock 0.499–0.501 s/s at 0.5×, unity switch without a jump, stretched tail ends) — **Chromium and WebKit**.
-  Not yet on a physical phone. In-memory `StemMixer` (server stems, desktop device runs) has no tempo control yet.
+  Not yet on a physical phone (iOS Simulator passes, 2026-12-06). In-memory `StemMixer` got tempo control 2026-12-05.
 
 ## Status (2026-12-04) — the review's seven quick wins, worked in order
 

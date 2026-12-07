@@ -78,28 +78,66 @@ jobs:
           cp /tmp/stage4-build/candidate-memory.onnx /tmp/stage4-build/candidate-memory.onnx.data apps/web/dist/models/
 
       # Beat tracker (Beat This! small0, MIT code and weights) for the beat grid, click and loop.
-      # Exported from a sha256-pinned checkpoint with pinned versions; the file must match
-      # BEAT_MODEL in packages/core/src/models/beat-model.ts. Byte determinism is measured on one
-      # x86-64 machine only, so a mismatch here drops THIS file (the app then says the beat
-      # tracker is unavailable) instead of blocking the whole site's deploy; it shows as a
-      # failed step with an annotation.
+      # The file must match BEAT_MODEL in packages/core/src/models/beat-model.ts (sha256).
+      #
+      # Rebuilding it on every deploy is NOT reproducible on GitHub runners: of the 8 deploys
+      # 2026-12-05..07, only 2 rebuilt the pinned bytes, so 6 shipped the site without it (the
+      # beat tools then fail to download). A verified copy is therefore kept and reused, in order:
+      #   1. the Actions cache for this sha (saved by the first deploy that verifies one);
+      #   2. the copy the live site serves, if an earlier deploy verified one;
+      #   3. a rebuild from the pinned checkpoint and versions.
+      # Every copy is checked against the pin before it is deployed, whatever its source. A
+      # mismatch still drops only THIS file (continue-on-error) rather than the whole deploy.
+      - name: Beat model pin
+        id: beatpin
+        run: |
+          node --input-type=module -e "import('./packages/core/src/models/beat-model.ts').then(({ BEAT_MODEL: m }) => { console.log('sha=' + m.sha256); console.log('url=' + m.url); })" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: beatcache
+        with:
+          path: /tmp/beats-build/beat_this-small0.onnx
+          key: beat-model-${{ steps.beatpin.outputs.sha }}
       - uses: actions/setup-python@v5
+        if: steps.beatcache.outputs.cache-hit != 'true'
         with:
           python-version: '3.13'
       - name: Generate verified beat model
+        id: beatbuild
         continue-on-error: true
+        env:
+          WANT: ${{ steps.beatpin.outputs.sha }}
+          LIVE_URL: ${{ steps.beatpin.outputs.url }}
         run: |
-          python -m venv /tmp/beats
-          /tmp/beats/bin/pip install -q torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
-          /tmp/beats/bin/pip install -q numpy==2.5.5 onnx==1.23.2 onnxruntime==1.32.0 onnxscript==0.7.2 einops==0.8.2 rotary-embedding-torch==0.9.2 soxr==1.2.0 beat-this==1.1.0
-          /tmp/beats/bin/python scripts/beat_this_onnx.py --model small0 --out /tmp/beats-build/beat_this-small0.onnx --cache /tmp/beats-cache
-          node --input-type=module -e "import('./packages/core/src/models/beat-model.ts').then(({ BEAT_MODEL: m }) => console.log(m.sha256 + '  /tmp/beats-build/beat_this-small0.onnx'))" > /tmp/beats-build/SHA256SUMS
-          if sha256sum --check /tmp/beats-build/SHA256SUMS; then
-            cp /tmp/beats-build/beat_this-small0.onnx apps/web/dist/models/
+          mkdir -p /tmp/beats-build
+          f=/tmp/beats-build/beat_this-small0.onnx
+          verified() { [ -f "$f" ] && echo "$WANT  $f" | sha256sum --check --status; }
+          if verified; then
+            echo "Using the cached copy (sha256 verified)."
           else
-            echo "::error title=Beat model not deployed::rebuilt beat_this-small0.onnx does not match the pinned sha256"
+            rm -f "$f"
+            curl -fsSL --retry 3 -o "$f" "$LIVE_URL" || rm -f "$f"
+            if verified; then
+              echo "Using the copy the live site serves (sha256 verified)."
+            else
+              rm -f "$f"
+              echo "No verified copy kept; rebuilding."
+              python -m venv /tmp/beats
+              /tmp/beats/bin/pip install -q torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
+              /tmp/beats/bin/pip install -q numpy==2.5.5 onnx==1.23.2 onnxruntime==1.32.0 onnxscript==0.7.2 einops==0.8.2 rotary-embedding-torch==0.9.2 soxr==1.2.0 beat-this==1.1.0
+              /tmp/beats/bin/python scripts/beat_this_onnx.py --model small0 --out "$f" --cache /tmp/beats-cache
+            fi
+          fi
+          if verified; then
+            cp "$f" apps/web/dist/models/
+          else
+            echo "::error title=Beat model not deployed::no copy matching the pinned sha256 (cache, live site or rebuild)"
             exit 1
           fi
+      - uses: actions/cache/save@v4
+        if: steps.beatcache.outputs.cache-hit != 'true' && steps.beatbuild.outcome == 'success'
+        with:
+          path: /tmp/beats-build/beat_this-small0.onnx
+          key: beat-model-${{ steps.beatpin.outputs.sha }}
 
       - name: Disable Jekyll
         run: touch apps/web/dist/.nojekyll

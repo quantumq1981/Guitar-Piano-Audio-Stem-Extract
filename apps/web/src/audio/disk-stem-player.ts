@@ -37,10 +37,10 @@ import {
   stretchEngaged,
 } from '@stemsplit/core';
 import mixerWorkletUrl from './mixer.worklet.ts?worker&url';
-import type { FeederCommand, FeederEvent } from './disk-feeder.worker.ts';
+import type { FeederCommand, FeederEvent, FeederLive } from './disk-feeder.worker.ts';
 import type { StemChannelState } from './mix-logic.ts';
 import { resolveGains } from './mix-logic.ts';
-import { WavSourceError, wavFileSource } from '../platform/wav-source.ts';
+import { type WavFileSource, WavSourceError, liveWavSource, wavFileSource } from '../platform/wav-source.ts';
 
 /** Seconds of audio held in the ring: the margin against a slow disk read. */
 const RING_SECONDS = 2;
@@ -118,6 +118,14 @@ export class DiskStemPlayer {
   /** Count-in frames at the head of the CURRENT epoch (0 for none). */
   #lead = 0;
   #closed = false;
+  /**
+   * Frames on disk in every stem. The song's length for finished stems; in live
+   * mode (stems still being written) the frontier the feeder last reported.
+   */
+  #available: number;
+  readonly #live: boolean;
+  /** Why the feeder stopped after starting (a read failed), or null. Playback stops with it. */
+  #failure: string | null = null;
 
   private constructor(args: {
     stems: readonly StemName[];
@@ -128,6 +136,8 @@ export class DiskStemPlayer {
     ring: MixRing;
     totalFrames: number;
     params: StretchParams;
+    available: number;
+    live: boolean;
   }) {
     this.stems = args.stems;
     this.sampleRate = args.sampleRate;
@@ -140,26 +150,76 @@ export class DiskStemPlayer {
     this.#epoch = args.ring.epoch;
     this.#clickLane = args.stems.length;
     this.#ring.gains[this.#clickLane] = 0;
+    this.#available = args.available;
+    this.#live = args.live;
+    this.#worker.onmessage = (event: MessageEvent<FeederEvent>) => {
+      const m = event.data;
+      if (m.type === 'available') this.#available = Math.max(this.#available, m.frames);
+      else if (m.type === 'error' && this.#failure === null) {
+        // The feeder has stopped: without this the ring runs dry and the
+        // playhead just freezes, which reads as "waiting" rather than broken.
+        this.#failure = m.message;
+        this.#ring.playing = false;
+      }
+    };
   }
 
-  static async create(sources: readonly DiskStemSource[]): Promise<DiskStemPlayer> {
-    if (sources.length === 0) throw new DiskMixerUnavailable('no-stems', 'No stems to play');
+  /** Rejects when the page cannot run this path at all. */
+  static #checkSupport(count: number): void {
+    if (count === 0) throw new DiskMixerUnavailable('no-stems', 'No stems to play');
     if (typeof SharedArrayBuffer !== 'function' || globalThis.crossOriginIsolated !== true) {
       throw new DiskMixerUnavailable('no-shared-memory', 'This page is not cross-origin isolated, so shared memory is unavailable');
     }
     if (typeof AudioWorkletNode !== 'function') {
       throw new DiskMixerUnavailable('no-worklet', 'This browser has no AudioWorklet');
     }
+  }
 
-    // Headers only (44 bytes each) to learn the rate and length before anything
-    // expensive is built.
-    let heads;
+  static async #heads(open: () => Promise<WavFileSource[]>): Promise<WavFileSource[]> {
     try {
-      heads = await Promise.all(sources.map((s) => wavFileSource(s.file)));
+      return await open();
     } catch (error) {
       const why = error instanceof WavSourceError ? error.message : String(error);
       throw new DiskMixerUnavailable('unreadable', `A stored stem could not be read: ${why}`);
     }
+  }
+
+  /** Plays finished stems. */
+  static async create(sources: readonly DiskStemSource[]): Promise<DiskStemPlayer> {
+    DiskStemPlayer.#checkSupport(sources.length);
+    // Headers only (44 bytes each) to learn the rate and length before anything
+    // expensive is built.
+    const heads = await DiskStemPlayer.#heads(() => Promise.all(sources.map((s) => wavFileSource(s.file))));
+    return DiskStemPlayer.#assemble(sources.map((s) => s.stem), heads, { files: sources.map((s) => s.file) });
+  }
+
+  /**
+   * Plays stems that are STILL BEING WRITTEN (progressive playback): `names[i]`
+   * is stem `stems[i]`'s file in OPFS directory `directory`. Every header must
+   * already be on disk (the separation writes it with the first block). The
+   * feeder never reads past the frontier and waits there; `availableFrames`
+   * says how far that is, so the caller can tell "waiting for the separation"
+   * from a dropout.
+   */
+  static async createLive(directory: string, stems: readonly StemName[], names: readonly string[]): Promise<DiskStemPlayer> {
+    if (names.length !== stems.length) throw new RangeError(`${stems.length} stems but ${names.length} file names`);
+    DiskStemPlayer.#checkSupport(stems.length);
+    const heads = await DiskStemPlayer.#heads(async () => {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle(directory);
+      return Promise.all(names.map(async (name) => {
+        const handle = await dir.getFileHandle(name);
+        return liveWavSource(() => handle.getFile());
+      }));
+    });
+    return DiskStemPlayer.#assemble(stems, heads, { files: [], live: { directory, names } });
+  }
+
+  static async #assemble(
+    stems: readonly StemName[],
+    heads: readonly WavFileSource[],
+    input: { readonly files: readonly Blob[]; readonly live?: FeederLive },
+  ): Promise<DiskStemPlayer> {
     const sampleRate = heads[0]!.sampleRate;
     const odd = heads.findIndex((h) => h.sampleRate !== sampleRate);
     if (odd >= 0) {
@@ -187,7 +247,7 @@ export class DiskStemPlayer {
     // One lane per stem plus the click, which is silent until a beat grid and
     // a click volume are set. 0.7 MB more ring for a lane that costs nothing
     // when unused, against re-creating the whole player to add it later.
-    const lanes = sources.length + 1;
+    const lanes = stems.length + 1;
     const layout = mixRingLayout(lanes, CHANNELS, capacityFrames);
     const buffer = new SharedArrayBuffer(layout.totalBytes);
     const ring = new MixRing(buffer, layout);
@@ -216,15 +276,19 @@ export class DiskStemPlayer {
         capacityFrames,
         prerollFrames: Math.ceil(PREROLL_SECONDS * sampleRate),
         stretchBuffer,
-        buses: [...sources.map((s) => stretchBusOf(s.stem)), stretchBusOf('click')],
+        buses: [...stems.map((stem) => stretchBusOf(stem)), stretchBusOf('click')],
       },
     });
     node.connect(ctx.destination);
 
     const worker = new Worker(new URL('./disk-feeder.worker.ts', import.meta.url), { type: 'module', name: 'stemsplit-disk-feeder' });
+    // Finished stems are all available; a live feeder reports its frontier
+    // before 'ready'.
+    let available = input.live ? 0 : totalFrames;
     const ready = new Promise<void>((resolve, reject) => {
       worker.onmessage = (event: MessageEvent<FeederEvent>) => {
         if (event.data.type === 'ready') resolve();
+        else if (event.data.type === 'available') available = Math.max(available, event.data.frames);
         else if (event.data.type === 'error') reject(new DiskMixerUnavailable('unreadable', event.data.message));
       };
       worker.onerror = () => reject(new DiskMixerUnavailable('unreadable', 'The feeder worker failed to start'));
@@ -232,7 +296,8 @@ export class DiskStemPlayer {
     const start: FeederCommand = {
       type: 'start',
       buffer,
-      files: sources.map((s) => s.file),
+      files: input.files,
+      ...(input.live ? { live: input.live } : {}),
       channels: CHANNELS,
       capacityFrames,
       startFrame: 0,
@@ -250,7 +315,7 @@ export class DiskStemPlayer {
     }
 
     return new DiskStemPlayer({
-      stems: sources.map((s) => s.stem),
+      stems,
       sampleRate,
       ctx,
       node,
@@ -258,11 +323,33 @@ export class DiskStemPlayer {
       ring,
       totalFrames,
       params,
+      available,
+      live: input.live !== undefined,
     });
   }
 
   get duration(): number {
     return this.#totalFrames / this.sampleRate;
+  }
+
+  /** Why playback stopped for good (a stem could not be read), or null. */
+  get failure(): string | null {
+    return this.#failure;
+  }
+
+  /** True when the stems are still being written (`createLive`). */
+  get live(): boolean {
+    return this.#live;
+  }
+
+  /** Frames playable in every stem: the whole song unless `live`. */
+  get availableFrames(): number {
+    return this.#available;
+  }
+
+  /** Frames in the song (what the headers promise). */
+  get totalFrames(): number {
+    return this.#totalFrames;
   }
 
   /**
@@ -339,7 +426,7 @@ export class DiskStemPlayer {
   }
 
   async play(): Promise<void> {
-    if (this.#closed) return;
+    if (this.#closed || this.#failure !== null) return;
     if (this.ended) this.seek(0);
     // A count-in is a new epoch with clicks ahead of the song: re-seek to where
     // playback resumes, which also drops what the ring held (a refill of a few
@@ -392,7 +479,8 @@ export class DiskStemPlayer {
   #seekFrame(target: number, countIn: CountIn | null): void {
     const wasPlaying = this.#ring.playing;
     this.#ring.playing = false;
-    const frame = Math.max(0, Math.min(this.#totalFrames, target));
+    // Live: never past the frontier, where there is nothing to play yet.
+    const frame = Math.max(0, Math.min(this.#live ? this.#available : this.#totalFrames, target));
     this.#baseFrame = frame;
     this.#lead = countIn?.frames ?? 0;
     this.#applyClickGain();

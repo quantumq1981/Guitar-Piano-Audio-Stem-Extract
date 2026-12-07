@@ -112,6 +112,7 @@ export function App() {
           songName={songName}
           scopeTitle={scopeOption(s.scope).title}
           diskActive={s.diskActive}
+          diskOutputs={s.diskOutputs}
           onPause={s.pauseDisk}
           queuePosition={p.kind === 'server' ? (p.job.queuePosition ?? null) : null}
         />

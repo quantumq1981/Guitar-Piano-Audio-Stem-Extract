@@ -13,8 +13,10 @@
 import type { AnalysisReport, EnhanceSettings, EqBand, Explanation, PlanPurpose, StereoMode, TreatmentPlan } from './types.ts';
 import { TONAL_THRESHOLDS } from './analyze.ts';
 import { DEFAULT_CEILING_DBTP } from '../dsp/true-peak.ts';
+import { DECLIP_BOUNDS_MS } from './declip.ts';
 
 export const ENHANCE_BOUNDS = {
+  declipMaxRunMs: { min: DECLIP_BOUNDS_MS.min, max: DECLIP_BOUNDS_MS.max, step: DECLIP_BOUNDS_MS.step },
   highpassHz: { min: 20, max: 90, step: 1 },
   humQ: { min: 10, max: 60, step: 1 },
   humHarmonics: { min: 1, max: 6, step: 1 },
@@ -46,6 +48,7 @@ const r1 = (v: number): number => Math.round(v * 10) / 10;
 /** Everything off: rendering these settings returns the input unchanged (apart from the ceiling trim). */
 export function neutralSettings(): EnhanceSettings {
   return {
+    declip: { enabled: false, maxRunMs: DECLIP_BOUNDS_MS.default },
     dc: { enabled: false },
     highpass: { enabled: false, freqHz: 30, order: 2 },
     hum: { enabled: false, fundamentalHz: 60, harmonics: 3, q: 30 },
@@ -62,6 +65,7 @@ export function neutralSettings(): EnhanceSettings {
 export function clampSettings(s: EnhanceSettings): EnhanceSettings {
   const B = ENHANCE_BOUNDS;
   return {
+    declip: { enabled: !!s.declip.enabled, maxRunMs: clamp(s.declip.maxRunMs, B.declipMaxRunMs) },
     dc: { enabled: !!s.dc.enabled },
     highpass: { enabled: !!s.highpass.enabled, freqHz: clamp(s.highpass.freqHz, B.highpassHz), order: s.highpass.order === 4 ? 4 : 2 },
     hum: {
@@ -119,6 +123,19 @@ export function planTreatment(report: AnalysisReport, purpose: PlanPurpose = 'ma
   if (report.silent) {
     untreated.push({ stage: 'output', text: 'The recording is silent, so nothing is applied.' });
     return { purpose, settings: base, explanations, untreated };
+  }
+
+  // Declip — a fault fix, so it belongs to both plans. Runs first: every later stage
+  // (DC, filters, de-noise) would smear the flat plateaus the detector looks for.
+  let declip = base.declip;
+  const clipping = has('clipping');
+  if (clipping) {
+    declip = { enabled: true, maxRunMs: DECLIP_BOUNDS_MS.default };
+    const longer = report.longestClipMs > DECLIP_BOUNDS_MS.default;
+    explanations.push({
+      stage: 'declip',
+      text: `Rebuild ${report.clipEvents} clipped peak${report.clipEvents === 1 ? '' : 's'} up to ${DECLIP_BOUNDS_MS.default} ms long from the waveform around them${longer ? ` (the longest is ${r1(report.longestClipMs)} ms; longer ones stay as recorded)` : ''}. The rebuilt peaks rise above the old clip level, so the output stage brings them back under the ceiling.`,
+    });
   }
 
   // DC
@@ -237,11 +254,15 @@ export function planTreatment(report: AnalysisReport, purpose: PlanPurpose = 'ma
   }
 
   for (const f of report.findings) {
-    if (!f.treatable && ['clipping', 'band-limited', 'channel-imbalance'].includes(f.id)) {
-      untreated.push({ stage: 'output', text: `${f.title}: reported only. ${f.id === 'clipping' ? 'Declipping is not implemented here.' : ''}`.trim() });
+    if (!f.treatable && ['band-limited', 'channel-imbalance'].includes(f.id)) {
+      untreated.push({ stage: 'output', text: `${f.title}: reported only.` });
     }
   }
 
-  const settings = clampSettings({ dc, highpass, hum, denoise, eq, compressor, stereo, mix: { wet: 1 }, output });
+  if (clipping && report.longestClipMs > DECLIP_BOUNDS_MS.max) {
+    untreated.push({ stage: 'declip', text: `Clips longer than ${DECLIP_BOUNDS_MS.max} ms cannot be rebuilt; they are left as recorded.` });
+  }
+
+  const settings = clampSettings({ declip, dc, highpass, hum, denoise, eq, compressor, stereo, mix: { wet: 1 }, output });
   return { purpose, settings, explanations, untreated };
 }

@@ -140,7 +140,7 @@ WAV 16/24-bit at the processing rate. Nothing is uploaded. Design and guardrails
   hum, strong steady noise ≤ 6 dB, dead/inverted channel; no EQ/compression/level) and hands the WAV to `chooseFile`.
 - Invariants: the noise floor and the de-noiser's profile are measured AFTER DC + hum removal (the renderer's order);
   measuring the raw mix read hum as "background noise" (found by the E2E: −30 dBFS reported, −55.7 real). Tonal
-  balance is not judged when the 450–2500 Hz reference band holds < 1 % of the energy. Clipping is report-only.
+  balance is not judged when the 450–2500 Hz reference band holds < 1 % of the energy.
 - Lifetime invariants (Codex, PR #42): a mic start is in `recorder` BEFORE the permission prompt and `MicRecorder.cancel()`
   stops a stream granted later; a load re-checks `sessionGen` after decoding; Save exports only when
   `rendered.settings === history.present` (an edit invalidates an in-flight render at once, not after the debounce).
@@ -152,7 +152,18 @@ WAV 16/24-bit at the processing rate. Nothing is uploaded. Design and guardrails
   hum −44.9 dB and true peak, reset, silent/garbage files, fake-device mic take, mic denied, split hand-off):
   ALL PASS in Chromium and WebKit (WebKit skips the mic parts). `--shots <dir>` writes phone + desktop screenshots.
 - Measured [M]: 60 s stereo 44.1 kHz analyses in 1.2 s, renders (hum + de-noise + output) in 3.0 s (Node, 1 core).
-- Not done: declipping, a dynamic de-esser, MP3 export (no licensed encoder), live monitoring, a physical-phone run.
+- **Declipping [2026-12-07]** (`enhance/declip.ts`, stage `declip`, first in the chain, in both plans):
+  `findClipRuns` (per polarity: lopsided clipping counts) is the ONE detector — the analyser's finding and
+  the repair read the same runs. Least-squares AR(64) interpolation, 3 refits, banded Cholesky, active-set
+  constraint |x̂| ≥ clip level, ≤ +6 dB; runs > `maxRunMs` (0.5–4 ms, default 2) stay as recorded.
+  [M] error over clipped samples −15.2…−16.9 dB on coloured noise, −41.7 dB on tones (E2E, saved WAV);
+  0.6–3.4 s per stereo minute, so `render.ts` caches the repair per Recording object (WeakMap; the worker
+  holds one per take) as a PATCH of the clipped samples only — a full copy would be ~460 MB for a 20-min
+  48 kHz stereo take. A test injecting a wrong patch fails (0.89 max diff).
+  Order 32 gave only 9.2 dB on noise; 64 is the measured knee (96 adds < 1 dB). Tests: `declip.test.ts`
+  (7) + render/plan cases in `enhance.test.ts`; `enhance.mjs` "Clipped take" ALL PASS Chromium + WebKit.
+  Not detected: clipping smeared by a lossy codec afterwards (no exact plateau).
+- Not done: a dynamic de-esser, MP3 export (no licensed encoder), live monitoring, a physical-phone run.
 
 ## Status (2026-12-05) — beat grid, click and bar loops (review item #9), now in both mixers
 

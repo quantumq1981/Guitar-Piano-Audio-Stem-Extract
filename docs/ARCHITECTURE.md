@@ -127,7 +127,8 @@ none is needed: one stereo minute at 44.1 kHz analyses in 1.2 s and renders (hum
 |---|---|---|
 | Analysis | `packages/core/src/enhance/analyze.ts` | peaks + 4× true peak, BS.1770 loudness/LRA, DC, clip plateaus, hum lines (persistence ≥ 70 % of frames), noise floor of the DC/hum-cleaned mix (p10 of 50 ms RMS, only when the quiet frames are steady), tonal balance per octave vs a pink reference, L/R correlation and balance |
 | Plan | `enhance/plan.ts` | measured findings → bounded settings + one sentence per stage; `ENHANCE_BOUNDS` is also the UI's slider range |
-| Render | `enhance/render.ts` | DC → HPF → hum notches → √Hann STFT de-noise → RBJ EQ → compressor → stereo → dry/wet → loudness gain → look-ahead limiter → true-peak trim |
+| Declip | `enhance/declip.ts` | clip runs per polarity (`findClipRuns`, shared with the analyser); runs ≤ `maxRunMs` (0.5–4, default 2) rebuilt by least-squares AR(64) interpolation (Janssen), 3 refits, banded Cholesky, active-set magnitude constraint, ≤ +6 dB over the clip level |
+| Render | `enhance/render.ts` | declip → DC → HPF → hum notches → √Hann STFT de-noise → RBJ EQ → compressor → stereo → dry/wet → loudness gain → look-ahead limiter → true-peak trim |
 | History | `enhance/history.ts` | undo/redo of settings (the source is never in it) |
 | Worker | `apps/web/src/audio/enhance.worker.ts` + `enhance-client.ts` | holds the original and its analysis; a re-render sends settings only |
 | Capture | `audio/mic-recorder.ts` | MediaRecorder, voice processing off, analyser meter, keeps a take on interruption; no live monitoring |
@@ -140,7 +141,18 @@ more than 4 dB of limiting — loudness is given up instead. The true-peak ceili
 enforced on every render, even with the output stage off. Every stage is zero-latency offline, so the
 render is sample-aligned with the source (dry/wet and A/B are exact; tests assert same length).
 
-Honest limits: clipping is reported, not repaired (no declipper); sibilance gets a static cut, not a
+Declipping [M, 2026-12-07]: error over the clipped samples falls 15.2–16.9 dB on coloured noise clipped
+at 0.5–0.7 of its peak and 41.7 dB on a three-tone take clipped at 0.55 (browser, saved WAV, both
+engines); unclipped samples are bit-identical. Cost 0.6 s for 60 s of stereo with 743 runs, 3.4 s with
+7 091 (Node, one core), so the repair is cached per Recording, as a patch of the clipped samples only (not a second copy of
+the audio), and edits do not repeat it. It runs first,
+in both plans (a fault fix), because every filter after it would smear the plateaus. Restored peaks rise
+up to 6 dB above the old clip level; the output stage, or the ceiling trim in `pre-separation`, takes
+them back under the ceiling.
+
+Honest limits: clips longer than 4 ms are left as recorded, and clipping that went through a lossy
+codec afterwards (MP3/AAC ringing) has no exact plateau, so it is not detected; the rebuilt peak is an
+estimate consistent with its surroundings, not the original. Sibilance gets a static cut, not a
 dynamic de-esser; the de-noiser learns only stationary noise and only when there are quiet passages;
 tonal findings are heuristics against a pink reference and are labelled "estimate". Non-WAV input is
 decoded at 44.1 kHz (Web Audio hides a compressed file's native rate); WAV keeps its own rate. Export

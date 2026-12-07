@@ -18,7 +18,7 @@ Make clean audio → damage it in a known way → repair → compare with the cl
 that undamaged regions are untouched (bit-identical or < −90 dB change). A repair that also
 "improves" clean audio is changing the music.
 
-## 1. Declipping (finding `clipping` is report-only today)
+## 1. Declipping — BUILT 2026-12-07 (`enhance/declip.ts`; what follows is what shipped)
 
 - **Detect**: runs of ≥ 3 samples within 1e-6 of the run's peak magnitude (the analyser's rule);
   mark them as unknown. Skip runs > ~2 ms at 44.1 kHz (≈ 90 samples) — beyond that no method
@@ -32,6 +32,11 @@ that undamaged regions are untouched (bit-identical or < −90 dB change). A rep
   output stage must leave headroom for them, i.e. declip BEFORE gain/limiting).
 - **Oracle**: sine mixtures and pink noise clipped at 0.5 FS; expect ≥ 10 dB error improvement on
   short runs; unclipped regions unchanged.
+- **As built [M]**: AR order 64 (32 gave 9.2 dB on coloured noise, 64 gives 15.5, 96 adds < 1 dB),
+  3 refits, 10 ms context, runs within one context solved jointly (≤ 40 ms clusters), banded Cholesky
+  (O(m·p²)). Detection per polarity, shared with the analyser. 41.7 dB on tones in the browser E2E.
+  The repair is cached per Recording in `render.ts` as a patch of the clipped samples (3.4 s for a
+  badly clipped stereo minute; a full copy would cost a second buffer of the whole take).
 
 ## 2. Dynamic de-esser (sibilance is a fixed EQ cut today)
 

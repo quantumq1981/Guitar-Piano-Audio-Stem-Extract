@@ -3,7 +3,8 @@
  *
  * Signal flow (each stage skipped when disabled):
  *
- *   input ──┬─► DC blocker (2nd-order HP, 5 Hz)
+ *   input ──┬─► declip (rebuild short clipped runs; least-squares AR, see declip.ts)
+ *           │   ► DC blocker (2nd-order HP, 5 Hz)
  *           │   ► high-pass (12 or 24 dB/oct Butterworth)
  *           │   ► hum notches (f0 × 1..n, below 0.45 fs)
  *           │   ► spectral de-noise (√Hann STFT 2048/512, floored Wiener-style gain)
@@ -26,6 +27,8 @@ import { TruePeakMeter, fromDb, toDb } from '../dsp/true-peak.ts';
 import { applyCascade, highShelf, highpass, lowShelf, notch, peaking } from './biquad.ts';
 import type { Biquad } from '../dsp/loudness.ts';
 import { DENOISE_FFT, sqrtHann, validateRecording } from './analyze.ts';
+import { declipChannels, findClipRuns } from './declip.ts';
+import type { DeclipStats } from './declip.ts';
 import { MAX_LIMITING_DB, clampSettings } from './plan.ts';
 import type { EnhanceSettings, NoiseProfile, Recording, RenderResult, StageId } from './types.ts';
 
@@ -35,6 +38,39 @@ export type RenderProgress = (fraction: number, stage: StageId) => void;
 const LIMITER_MARGIN_DB = 0.3;
 const LIMITER_ATTACK_MS = 2;
 const LIMITER_RELEASE_MS = 80;
+
+/**
+ * Declip is the costliest stage on a badly clipped take (3.4 s for 60 s of stereo with
+ * 7 091 runs, Node, one core) and depends only on the recording and `maxRunMs`, while the
+ * UI re-renders on every edit. So its result is kept per Recording object, which the
+ * worker holds unchanged for the life of a take; the entry goes with the object. Only the
+ * clipped samples change, so only they are kept (memory ∝ clipped samples, not a second
+ * copy of the audio). Callers must not mutate a Recording's channels between renders.
+ */
+interface DeclipPatch { readonly maxRunMs: number; readonly positions: readonly Int32Array[]; readonly values: readonly Float32Array[]; readonly stats: DeclipStats }
+const declipCache = new WeakMap<Recording, DeclipPatch>();
+
+/** Declips `ch` (the sanitised copy of `rec`) in place, from the cache when it holds this limit. */
+function declipInPlace(rec: Recording, ch: Float32Array[], maxRunMs: number): DeclipStats {
+  const hit = declipCache.get(rec);
+  if (hit && hit.maxRunMs === maxRunMs) {
+    ch.forEach((c, k) => {
+      const pos = hit.positions[k]!;
+      const val = hit.values[k]!;
+      for (let j = 0; j < pos.length; j++) c[pos[j]!] = val[j]!;
+    });
+    return hit.stats;
+  }
+  const positions = ch.map((c) => {
+    const at: number[] = [];
+    for (const r of findClipRuns(c)) for (let i = r.start; i < r.start + r.length; i++) at.push(i);
+    return Int32Array.from(at);
+  });
+  const stats = declipChannels(ch, rec.sampleRate, maxRunMs);
+  const values = ch.map((c, k) => Float32Array.from(positions[k]!, (i) => c[i]!));
+  declipCache.set(rec, { maxRunMs, positions, values, stats });
+  return stats;
+}
 
 function copySanitised(ch: Float32Array): Float32Array {
   const out = new Float32Array(ch.length);
@@ -243,6 +279,9 @@ export function renderEnhancement(rec: Recording, rawSettings: EnhanceSettings, 
   const ch = rec.channels.map(copySanitised);
   const report = (f: number, st: StageId) => onProgress?.(f, st);
 
+  report(0.01, 'declip');
+  // On the sanitised copy: detection needs the plateaus exactly as recorded, before any filter.
+  const declip = s.declip.enabled ? declipInPlace(rec, ch, s.declip.maxRunMs) : { repairedRuns: 0, skippedRuns: 0 };
   report(0.02, 'dc');
   if (s.dc.enabled) applyCascade(ch, [highpass(5, Math.SQRT1_2, sr)]);
   report(0.06, 'highpass');
@@ -306,7 +345,7 @@ export function renderEnhancement(rec: Recording, rawSettings: EnhanceSettings, 
   report(1, 'output');
   return {
     channels: ch,
-    report: { outputLufs, outputTruePeakDb: tp, outputGainDb, limiterMaxReductionDb, safetyTrimDb, compressorMaxReductionDb, ceilingDbtp: ceiling },
+    report: { declipRepairedRuns: declip.repairedRuns, declipSkippedRuns: declip.skippedRuns, outputLufs, outputTruePeakDb: tp, outputGainDb, limiterMaxReductionDb, safetyTrimDb, compressorMaxReductionDb, ceilingDbtp: ceiling },
   };
 }
 

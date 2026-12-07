@@ -42,6 +42,7 @@ interface Rendered {
 }
 
 const STAGE_TITLES: Readonly<Record<StageId, string>> = {
+  declip: 'Clip repair',
   dc: 'DC offset filter',
   highpass: 'High-pass filter',
   hum: 'Hum removal',
@@ -234,7 +235,7 @@ export function Enhance({ onBack, onSplit, splitDisabled }: { onBack: () => void
     const rate = source?.sampleRate;
     if (!c || !p || rate === undefined) return;
     const seq = ++renderSeq.current;
-    setRendering({ fraction: 0, stage: 'dc' });
+    setRendering({ fraction: 0, stage: 'declip' });
     setRenderError(null);
     try {
       const out = await c.render(settings, (fraction, stage) => {
@@ -616,6 +617,9 @@ function RenderFacts({ r }: { r: RenderReport }) {
         <Fact label="Limiter, max" value={fmtDb(-r.limiterMaxReductionDb, 'dB')} />
         <Fact label="Compressor, max" value={fmtDb(-r.compressorMaxReductionDb, 'dB')} />
         {r.safetyTrimDb < 0 && <Fact label="Ceiling trim" value={fmtDb(r.safetyTrimDb, 'dB')} />}
+        {(r.declipRepairedRuns > 0 || r.declipSkippedRuns > 0) && (
+          <Fact label="Clips rebuilt" value={`${r.declipRepairedRuns}${r.declipSkippedRuns > 0 ? ` (${r.declipSkippedRuns} left as recorded)` : ''}`} />
+        )}
       </dl>
     </div>
   );
@@ -668,6 +672,11 @@ function StageControls({ s, auto, channelCount, hasNoiseProfile, edit }: { s: En
   const setBand = (i: number, b: Partial<EqBand>) => set('eq', { ...s.eq, bands: s.eq.bands.map((x, j) => (j === i ? { ...x, ...b } : x)) }, `eq-${i}-${Object.keys(b).join()}`);
   return (
     <div className="stages">
+      <Stage id="declip" title={STAGE_TITLES.declip} on={s.declip.enabled} onToggle={(on) => set('declip', { ...s.declip, enabled: on })} onAuto={() => set('declip', auto.declip)}
+        note="Rebuilds flattened peaks from the waveform around them. Longer clips than the limit are left as recorded.">
+        <Slider id="dcl" label="Longest clip to rebuild" value={s.declip.maxRunMs} bounds={B.declipMaxRunMs} unit="ms" disabled={!s.declip.enabled} onChange={(v) => set('declip', { ...s.declip, maxRunMs: v }, 'dcl')} />
+      </Stage>
+
       <Stage id="dc" title={STAGE_TITLES.dc} on={s.dc.enabled} onToggle={(on) => set('dc', { enabled: on })} onAuto={() => set('dc', auto.dc)} note="Removes a constant offset (a 5 Hz high-pass)." />
 
       <Stage id="highpass" title={STAGE_TITLES.highpass} on={s.highpass.enabled} onToggle={(on) => set('highpass', { ...s.highpass, enabled: on })} onAuto={() => set('highpass', auto.highpass)}>

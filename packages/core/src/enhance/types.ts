@@ -104,6 +104,8 @@ export interface AnalysisReport {
   readonly dcOffset: readonly number[];
   readonly clipEvents: number;
   readonly clippedSamples: number;
+  /** Longest clipped run in any channel, ms (0 when none). */
+  readonly longestClipMs: number;
   /** 10th / 95th percentile of 50 ms frame RMS, dBFS (digital zero excluded). */
   readonly noiseFloorDb: number | null;
   readonly signalLevelDb: number | null;
@@ -135,6 +137,8 @@ export interface EqBand {
 export type StereoMode = 'keep' | 'left-to-both' | 'right-to-both' | 'mono-sum' | 'invert-right';
 
 export interface EnhanceSettings {
+  /** Rebuild clipped runs up to `maxRunMs` long (least-squares AR interpolation); longer runs stay as recorded. */
+  readonly declip: { readonly enabled: boolean; readonly maxRunMs: number };
   readonly dc: { readonly enabled: boolean };
   readonly highpass: { readonly enabled: boolean; readonly freqHz: number; readonly order: 2 | 4 };
   readonly hum: { readonly enabled: boolean; readonly fundamentalHz: 50 | 60; readonly harmonics: number; readonly q: number };
@@ -153,7 +157,7 @@ export interface EnhanceSettings {
   readonly output: { readonly enabled: boolean; readonly targetLufs: number; readonly ceilingDbtp: number; readonly maxGainDb: number };
 }
 
-export type StageId = 'dc' | 'highpass' | 'hum' | 'denoise' | 'eq' | 'compressor' | 'stereo' | 'mix' | 'output';
+export type StageId = 'declip' | 'dc' | 'highpass' | 'hum' | 'denoise' | 'eq' | 'compressor' | 'stereo' | 'mix' | 'output';
 
 export interface Explanation {
   readonly stage: StageId;
@@ -171,6 +175,9 @@ export interface TreatmentPlan {
 }
 
 export interface RenderReport {
+  /** Clipped runs rebuilt / left as recorded (longer than the limit, or no usable context). */
+  readonly declipRepairedRuns: number;
+  readonly declipSkippedRuns: number;
   readonly outputLufs: number | null;
   readonly outputTruePeakDb: number;
   readonly outputGainDb: number;

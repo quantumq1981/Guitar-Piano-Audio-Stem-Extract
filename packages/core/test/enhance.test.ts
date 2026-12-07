@@ -162,7 +162,15 @@ describe('analysis', () => {
     const rep = analyzeRecording(stereo(clipped));
     const f = rep.findings.find((x) => x.id === 'clipping');
     expect(f?.severity).toBe('major');
-    expect(f?.treatable).toBe(false);
+    expect(f?.treatable).toBe(true);
+    expect(rep.longestClipMs).toBeGreaterThan(0);
+    // A fault fix: both plans repair it, and the old "not implemented" copy is gone.
+    for (const purpose of ['master', 'pre-separation'] as const) {
+      const plan = planTreatment(rep, purpose);
+      expect(plan.settings.declip.enabled).toBe(true);
+      expect(plan.explanations.some((e) => e.stage === 'declip')).toBe(true);
+      expect(plan.untreated.some((e) => /declip/i.test(e.text))).toBe(false);
+    }
     expect(ids(analyzeRecording(stereo(sine(3 * SR, 20, 1))))).not.toContain('clipping');
   });
 
@@ -304,6 +312,44 @@ describe('render', () => {
     expect(20 * Math.log10(after / before)).toBeLessThan(-20);
   });
 
+  it('rebuilds clipped peaks first in the chain, and only when the stage is on', () => {
+    const clean = add(sine(3 * SR, 220, 0.5), sine(3 * SR, 331, 0.3), sine(3 * SR, 497, 0.2));
+    const damaged = clean.map((v) => Math.max(-0.55, Math.min(0.55, v)));
+    const rec = stereo(damaged);
+    const rep = analyzeRecording(rec);
+    const plan = planTreatment(rep, 'pre-separation');
+    expect(plan.settings.declip.enabled).toBe(true);
+    const on = renderEnhancement(rec, plan.settings, rep.noiseProfile);
+    const off = renderEnhancement(rec, { ...plan.settings, declip: { ...plan.settings.declip, enabled: false } }, rep.noiseProfile);
+    expect(on.report.declipRepairedRuns).toBeGreaterThan(0);
+    expect(off.report.declipRepairedRuns).toBe(0);
+    // Undo the ceiling trim (one scalar), then compare with the clean signal where it was clipped.
+    const k = Math.pow(10, -on.report.safetyTrimDb / 20);
+    let eOn = 0, eOff = 0;
+    for (let i = 0; i < clean.length; i++) {
+      if (Math.abs(damaged[i]!) < 0.55 - 1e-6) continue;
+      eOn += (on.channels[0]![i]! * k - clean[i]!) ** 2;
+      eOff += (damaged[i]! - clean[i]!) ** 2;
+    }
+    expect(10 * Math.log10(eOff / eOn)).toBeGreaterThan(10);
+    expect(truePeakDb(on.channels)).toBeLessThanOrEqual(plan.settings.output.ceilingDbtp + 0.02);
+    // A second render of the same take reuses the repair (only the clipped samples are cached, per
+    // Recording) and is identical, also after a render whose later stages differ.
+    // (Compared as one number: a diff of two 132 300-sample arrays takes minutes to print.)
+    const maxDiff = (a: readonly Float32Array[], b: readonly Float32Array[]) =>
+      a.reduce((m, ch, k) => ch.reduce((mm, v, i) => Math.max(mm, Math.abs(v - b[k]![i]!)), m), 0);
+    const again = renderEnhancement(rec, plan.settings, rep.noiseProfile);
+    expect(maxDiff(again.channels, on.channels)).toBe(0);
+    expect(again.channels[0]).not.toBe(on.channels[0]);
+    const wetHalf = renderEnhancement(rec, { ...plan.settings, mix: { wet: 0.5 } }, rep.noiseProfile);
+    expect(maxDiff(renderEnhancement(rec, plan.settings, rep.noiseProfile).channels, on.channels)).toBe(0);
+    expect(maxDiff(wetHalf.channels, on.channels)).toBeGreaterThan(0);
+    // A different limit is a different repair, not the cached one.
+    const shorter = renderEnhancement(rec, { ...plan.settings, declip: { enabled: true, maxRunMs: 0.5 } }, rep.noiseProfile);
+    expect(shorter.report.declipRepairedRuns).toBeLessThanOrEqual(on.report.declipRepairedRuns);
+    expect(shorter.report.declipSkippedRuns).toBeGreaterThanOrEqual(on.report.declipSkippedRuns);
+  });
+
   it('removes DC', () => {
     const rec = stereo(pink(4 * SR, 18, 0.4).map((v) => v + 0.1));
     const rep = analyzeRecording(rec);
@@ -379,10 +425,12 @@ describe('plan', () => {
 
   it('every treatment it enables comes with an explanation', () => {
     const n = 6 * SR;
-    const rep = analyzeRecording(stereo(add(pink(n, 22, 0.3), sine(n, 60, 0.05), sine(n, 15, 0.3))));
+    const clip = (x: Float32Array) => x.map((v) => Math.max(-0.6, Math.min(0.6, 2 * v)));
+    const rep = analyzeRecording(stereo(clip(add(pink(n, 22, 0.3), sine(n, 60, 0.05), sine(n, 15, 0.3)))));
     const plan = planTreatment(rep);
+    expect(plan.settings.declip.enabled).toBe(true);
     const explained = new Set(plan.explanations.map((e) => e.stage));
-    for (const stage of ['dc', 'highpass', 'hum', 'denoise', 'eq', 'compressor', 'stereo', 'output'] as const) {
+    for (const stage of ['declip', 'dc', 'highpass', 'hum', 'denoise', 'eq', 'compressor', 'stereo', 'output'] as const) {
       if (plan.settings[stage].enabled) expect(explained.has(stage)).toBe(true);
     }
   });
@@ -403,6 +451,7 @@ describe('plan', () => {
   it('clamps hand-edited values into the safe range', () => {
     const wild = clampSettings({
       ...neutralSettings(),
+      declip: { enabled: true, maxRunMs: 99 },
       highpass: { enabled: true, freqHz: 500, order: 4 },
       denoise: { enabled: true, reductionDb: 60 },
       eq: { enabled: true, bands: [{ kind: 'peak', freqHz: 1000, gainDb: 24, q: 100, purpose: 'x' }] },
@@ -410,6 +459,8 @@ describe('plan', () => {
       mix: { wet: 7 },
       output: { enabled: true, targetLufs: 0, ceilingDbtp: 3, maxGainDb: 40 },
     });
+    expect(wild.declip.maxRunMs).toBe(ENHANCE_BOUNDS.declipMaxRunMs.max);
+    expect(clampSettings({ ...wild, declip: { enabled: true, maxRunMs: Number.NaN } }).declip.maxRunMs).toBe(ENHANCE_BOUNDS.declipMaxRunMs.min);
     expect(wild.highpass.freqHz).toBe(90);
     expect(wild.denoise.reductionDb).toBe(12);
     expect(wild.eq.bands[0]!.gainDb).toBe(3);

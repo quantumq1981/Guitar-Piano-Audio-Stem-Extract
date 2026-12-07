@@ -15,6 +15,7 @@ export type FindingId =
   | 'silent'
   | 'too-short'
   | 'clipping'
+  | 'clipping-encoded'
   | 'excessive-peaks'
   | 'over-compressed'
   | 'dc-offset'
@@ -106,6 +107,10 @@ export interface AnalysisReport {
   readonly clippedSamples: number;
   /** Longest clipped run in any channel, ms (0 when none). */
   readonly longestClipMs: number;
+  /** Clipping that went through a lossy codec afterwards (no exact plateau), or null. Heuristic. */
+  /** Share of the active time the 6.5 kHz band stands within `SIBILANT_SHARE.thresholdDb` of the whole signal (0–1). */
+  readonly sibilantShare: number;
+  readonly lossyClip: { readonly levelRatio: number; readonly prominence: number; readonly share: number } | null;
   /** 10th / 95th percentile of 50 ms frame RMS, dBFS (digital zero excluded). */
   readonly noiseFloorDb: number | null;
   readonly signalLevelDb: number | null;
@@ -144,6 +149,8 @@ export interface EnhanceSettings {
   readonly hum: { readonly enabled: boolean; readonly fundamentalHz: 50 | 60; readonly harmonics: number; readonly q: number };
   readonly denoise: { readonly enabled: boolean; readonly reductionDb: number };
   readonly eq: { readonly enabled: boolean; readonly bands: readonly EqBand[] };
+  /** Dynamic de-esser: pulls the band around `freqHz` down only while it dominates (band/full power above `thresholdDb`). */
+  readonly deess: { readonly enabled: boolean; readonly freqHz: number; readonly thresholdDb: number; readonly maxReductionDb: number };
   readonly compressor: {
     readonly enabled: boolean;
     readonly thresholdDb: number;
@@ -157,7 +164,7 @@ export interface EnhanceSettings {
   readonly output: { readonly enabled: boolean; readonly targetLufs: number; readonly ceilingDbtp: number; readonly maxGainDb: number };
 }
 
-export type StageId = 'declip' | 'dc' | 'highpass' | 'hum' | 'denoise' | 'eq' | 'compressor' | 'stereo' | 'mix' | 'output';
+export type StageId = 'declip' | 'dc' | 'highpass' | 'hum' | 'denoise' | 'eq' | 'deess' | 'compressor' | 'stereo' | 'mix' | 'output';
 
 export interface Explanation {
   readonly stage: StageId;
@@ -185,6 +192,8 @@ export interface RenderReport {
   /** Extra whole-file trim applied to meet the true-peak ceiling, dB (≤ 0). */
   readonly safetyTrimDb: number;
   readonly compressorMaxReductionDb: number;
+  /** Largest de-esser reduction of the sibilant band, dB (≥ 0). */
+  readonly deessMaxReductionDb: number;
   readonly ceilingDbtp: number;
 }
 

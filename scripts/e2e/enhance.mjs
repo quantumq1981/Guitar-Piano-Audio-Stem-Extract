@@ -14,7 +14,8 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TruePeakMeter, decodeWav, encodeWav, toDb } from '../../packages/core/src/index.ts';
+import { execFileSync } from 'node:child_process';
+import { TruePeakMeter, applyCascade, bandpass, decodeWav, encodeWav, toDb } from '../../packages/core/src/index.ts';
 
 const { chromium, webkit } = createRequire(import.meta.url)('playwright');
 const origin = process.argv[2] ?? 'http://localhost:4173';
@@ -55,6 +56,41 @@ const CLIP_AT = 0.55;
 const clipDamaged = clipClean.map((v) => Math.max(-CLIP_AT, Math.min(CLIP_AT, v)));
 const clippedPath = join(dir, 'clipped take.wav');
 writeFileSync(clippedPath, encodeWav([clipDamaged, clipDamaged.slice()], { sampleRate: SR, channels: 2, sampleFormat: 'pcm24' }));
+// Broadband music clipped ×3, then encoded as a real MP3 (ffmpeg, libmp3lame 128k): no exact plateau survives.
+let mseed = 11;
+const mrand = () => ((mseed = (mseed * 1103515245 + 12345) >>> 0) / 4294967296) * 2 - 1;
+const mp3Music = (() => {
+  const n = 8 * SR, x = new Float32Array(n);
+  let b0 = 0, b1 = 0, b2 = 0, p = 0;
+  for (let i = 0; i < n; i++) {
+    const w = mrand();
+    b0 = 0.99765 * b0 + w * 0.099; b1 = 0.963 * b1 + w * 0.2965; b2 = 0.57 * b2 + w * 1.0527;
+    const env = 0.4 + 0.6 * Math.abs(Math.sin((2 * Math.PI * 2 * i) / SR));
+    x[i] = env * ((b0 + b1 + b2 + w * 0.1848) * 0.08 + 0.3 * Math.sin((2 * Math.PI * 110 * i) / SR) + 0.2 * Math.sin((2 * Math.PI * 165 * i) / SR));
+    p = Math.max(p, Math.abs(x[i]));
+  }
+  return x.map((v) => Math.max(-0.9, Math.min(0.9, (v / p) * 0.95 * 3)));
+})();
+const mp3WavPath = join(dir, 'clipped-src.wav');
+writeFileSync(mp3WavPath, encodeWav([mp3Music, mp3Music.slice()], { sampleRate: SR, channels: 2, sampleFormat: 'float32' }));
+const mp3Path = join(dir, 'clipped then encoded.mp3');
+execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', mp3WavPath, '-c:a', 'libmp3lame', '-b:a', '128k', mp3Path]);
+// A steady vowel with 60 ms bursts of 7 kHz noise ("s") every 2 s.
+const sibBursts = [];
+const sibTake = (() => {
+  const n = 6 * SR, x = new Float32Array(n);
+  for (let i = 0; i < n; i++) for (let h = 1; h <= 12; h++) x[i] += (0.25 / h) * Math.sin((2 * Math.PI * 150 * h * i) / SR + h);
+  const hiss = Float32Array.from({ length: n }, () => mrand());
+  applyCascade([hiss], [bandpass(7000, 2, SR), bandpass(7000, 2, SR)]);
+  for (let s = 0.5 * SR; s + 0.06 * SR < n; s += 2 * SR) {
+    const e = s + Math.round(0.06 * SR);
+    sibBursts.push([s, e]);
+    for (let i = s; i < e; i++) x[i] += 2.5 * hiss[i];
+  }
+  return x;
+})();
+const sibPath = join(dir, 'sibilant take.wav');
+writeFileSync(sibPath, encodeWav([sibTake, sibTake.slice()], { sampleRate: SR, channels: 2, sampleFormat: 'pcm24' }));
 const silentPath = join(dir, 'silence.wav');
 writeFileSync(silentPath, encodeWav([new Float32Array(3 * SR)], { sampleRate: SR, channels: 1, sampleFormat: 'pcm16' }));
 const garbagePath = join(dir, 'not audio.mp3');
@@ -159,7 +195,13 @@ check(true, 'and undo is still available');
 
 console.log('Clipped take → Clip repair');
 await page.locator('.enhance-source input[type=file]').setInputFiles(clippedPath);
-await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+// An intermittent WebKit timeout was seen here twice (cause unknown, not reproduced since): on a
+// timeout, print what the screen shows and any page errors before failing, so the next one says why.
+try { await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 }); } catch (e) {
+  console.log('  screen on timeout:', (await page.locator('main').innerText()).slice(0, 1500).replace(/\n+/g, ' | '));
+  console.log('  page errors:', errors.join(' || ') || 'none');
+  throw e;
+}
 await page.locator('.finding strong', { hasText: 'Clipping' }).waitFor({ timeout: 30_000 });
 check(true, 'clipping is reported');
 await page.getByRole('button', { name: 'Auto Enhance' }).click();
@@ -184,6 +226,44 @@ let eBefore = 0, eAfter = 0;
 for (let i = 0; i < clipClean.length; i++) if (Math.abs(clipDamaged[i]) >= CLIP_AT - 1e-6) { eBefore += (clipDamaged[i] - clipClean[i]) ** 2; eAfter += (declipped[i] * k - clipClean[i]) ** 2; }
 const gainDb = 10 * Math.log10(eBefore / eAfter);
 check(gainDb >= 10, `error over the clipped samples fell ${gainDb.toFixed(1)} dB in the saved file`);
+
+console.log('Clipping that went through MP3 afterwards');
+await page.locator('.enhance-source input[type=file]').setInputFiles(mp3Path);
+await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+const mp3Titles = await page.locator('.finding strong').allInnerTexts();
+console.log(`    findings: ${mp3Titles.join(' | ')}`);
+check(mp3Titles.includes('Clipping, probably before compression'), 'MP3-smeared clipping is reported (browser-decoded MP3)');
+// Whether 'Clipping' (exact) also appears depends on the browser's decoder clamping the overshoot at ±1.
+
+console.log('Sibilant take → De-esser');
+await page.locator('.enhance-source input[type=file]').setInputFiles(sibPath);
+await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+await page.locator('.finding strong', { hasText: 'Sharp "s" sounds' }).waitFor({ timeout: 30_000 });
+check(true, 'sharp "s" sounds are reported');
+await page.getByRole('button', { name: 'Auto Enhance' }).click();
+await page.getByText('Measured on the enhanced audio').waitFor({ timeout: 60_000 });
+const sibExplained = await page.locator('.explain li').allInnerTexts();
+check(sibExplained.some((t) => t.startsWith('De-esser')), 'the plan explains the de-esser');
+check(!sibExplained.some((t) => t.includes('Sibilance:')), 'no static sibilance EQ bell any more');
+const others = page.locator('fieldset.stage', { hasNotText: 'De-esser' }).locator('.stage__head input[type=checkbox]');
+for (let i = 0; i < (await others.count()); i++) if (await others.nth(i).isChecked()) await others.nth(i).uncheck();
+await page.waitForFunction(() => !document.querySelector('.enhance-progress') && !document.evaluate("//button[contains(., 'Save enhanced WAV')]", document, null, 9, null).singleNodeValue?.disabled, null, { timeout: 60_000 });
+const deessFact = await page.locator('.facts div', { hasText: 'De-esser, max' }).locator('dd').innerText().catch(() => '');
+check(parseFloat(deessFact) < -3, `the render reports the de-esser's reduction (${deessFact})`);
+const [sibDl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save enhanced WAV' }).click()]);
+const sibSavedPath = join(dir, `deessed-${sibDl.suggestedFilename()}`);
+await sibDl.saveAs(sibSavedPath);
+const deessed = decodeWav(new Uint8Array(readFileSync(sibSavedPath))).channels[0];
+// One scalar (the ceiling trim) fitted between the bursts, where the de-esser must leave the take alone.
+let sn = 0, sd = 0;
+for (let i = Math.round(1.4 * SR); i < Math.round(2.4 * SR); i++) { sn += deessed[i] * sibTake[i]; sd += deessed[i] * deessed[i]; }
+const ks = sn / sd;
+let between = 0, betweenSig = 0;
+for (let i = Math.round(1.4 * SR); i < Math.round(2.4 * SR); i++) { between += (deessed[i] * ks - sibTake[i]) ** 2; betweenSig += sibTake[i] ** 2; }
+check(10 * Math.log10(between / betweenSig) < -60, `between the "s" sounds the take is untouched (${(10 * Math.log10(between / betweenSig)).toFixed(1)} dB)`);
+const bandPow = (x, s, e) => { const b = x.slice(s, e); applyCascade([b], [bandpass(7000, 2, SR)]); let p = 0; for (const v of b) p += v * v; return p; };
+const drops = sibBursts.map(([s, e]) => 10 * Math.log10(bandPow(sibTake, s, e) / bandPow(Float32Array.from(deessed.subarray(s, e), (v) => v * ks), 0, e - s)));
+check(Math.min(...drops) >= 3, `each "s" burst's band dropped ${drops.map((d) => d.toFixed(1)).join(' / ')} dB in the saved file`);
 
 console.log('Silent and broken input');
 await page.locator('.enhance-source input[type=file]').setInputFiles(silentPath);

@@ -9,6 +9,7 @@
  *           │   ► hum notches (f0 × 1..n, below 0.45 fs)
  *           │   ► spectral de-noise (√Hann STFT 2048/512, floored Wiener-style gain)
  *           │   ► EQ (≤ 6 RBJ bells/shelves)
+ *           │   ► de-esser (complementary band split, ratio detector; see deess.ts)
  *           │   ► compressor (stereo-linked peak detector, 6 dB soft knee, no make-up)
  *           │   ► stereo (copy/sum/invert one side, M/S width)
  *           └─► dry/wet mix with the untouched input (sample-aligned: no stage adds latency)
@@ -28,6 +29,7 @@ import { applyCascade, highShelf, highpass, lowShelf, notch, peaking } from './b
 import type { Biquad } from '../dsp/loudness.ts';
 import { DENOISE_FFT, sqrtHann, validateRecording } from './analyze.ts';
 import { declipChannels, findClipRuns } from './declip.ts';
+import { deess } from './deess.ts';
 import type { DeclipStats } from './declip.ts';
 import { MAX_LIMITING_DB, clampSettings } from './plan.ts';
 import type { EnhanceSettings, NoiseProfile, Recording, RenderResult, StageId } from './types.ts';
@@ -297,6 +299,8 @@ export function renderEnhancement(rec: Recording, rawSettings: EnhanceSettings, 
   }
   report(0.56, 'eq');
   if (s.eq.enabled) applyCascade(ch, eqSections(s.eq.bands, sr));
+  report(0.6, 'deess');
+  const deessMaxReductionDb = s.deess.enabled ? deess(ch, sr, s.deess) : 0;
   report(0.62, 'compressor');
   const compressorMaxReductionDb = s.compressor.enabled && s.compressor.ratio > 1 ? compress(ch, sr, s.compressor) : 0;
   report(0.7, 'stereo');
@@ -345,7 +349,7 @@ export function renderEnhancement(rec: Recording, rawSettings: EnhanceSettings, 
   report(1, 'output');
   return {
     channels: ch,
-    report: { declipRepairedRuns: declip.repairedRuns, declipSkippedRuns: declip.skippedRuns, outputLufs, outputTruePeakDb: tp, outputGainDb, limiterMaxReductionDb, safetyTrimDb, compressorMaxReductionDb, ceilingDbtp: ceiling },
+    report: { declipRepairedRuns: declip.repairedRuns, declipSkippedRuns: declip.skippedRuns, outputLufs, outputTruePeakDb: tp, outputGainDb, limiterMaxReductionDb, safetyTrimDb, compressorMaxReductionDb, deessMaxReductionDb, ceilingDbtp: ceiling },
   };
 }
 

@@ -38,15 +38,33 @@ that undamaged regions are untouched (bit-identical or < −90 dB change). A rep
   The repair is cached per Recording in `render.ts` as a patch of the clipped samples (3.4 s for a
   badly clipped stereo minute; a full copy would cost a second buffer of the whole take).
 
-## 2. Dynamic de-esser (sibilance is a fixed EQ cut today)
+## 2. Dynamic de-esser — BUILT 2026-12-07 (`enhance/deess.ts`)
 
 - **Detector**: band-pass the sidechain at 5–9 kHz (two RBJ sections), compare its envelope with
   the full-band envelope (ratio, not absolute level, so it is level-independent).
 - **Gain**: when the band/full ratio exceeds threshold, reduce **only the band** (split with a
   complementary filter pair: band = BP, rest = x − BP, so the sum is exact at 0 dB reduction).
   Attack ~1 ms, release ~40–80 ms, look-ahead ~2 ms (free offline). Max reduction ≤ 8 dB.
-- **Oracle**: speech-like bursts with synthetic 7 kHz noise bursts ("s") — reduction on the bursts
-  ≥ 4 dB, < 0.5 dB elsewhere; at reduction 0 the output equals the input to −120 dB.
+- **Oracle** (corrected when built): a vowel with 60 ms bursts of 7 kHz noise. "≥ 4 dB on the
+  bursts" and "ratio down to threshold" were both wrong as written: during an "s" the band IS most of
+  the signal, so the ratio cannot reach the threshold. Assert instead the band drop ≈ min(max, excess)
+  (within 2 dB, never over max), < 0.1 dB on the vowel's harmonic, < −90 dB change between bursts,
+  identity at max 0 and on a take without bursts, and level independence.
+- **As built [M]**: one RBJ band-pass (Q 1) and the complement x − BP; threshold −6 dB, max 6 dB
+  (planner ≤ 8); the finding uses −3 dB and 1–30 % of active time, so bright masters are not flagged.
+  E2E saved WAV: 4.2 dB per burst, −132.2 dB between bursts.
+
+## 2b. Clipping smeared by a lossy codec — DETECTED, NOT REPAIRED (`detectLossyClipping`)
+
+- The encoder's low-pass rings around a plateau, so no exact run survives; what survives is a pile-up
+  in the |x| histogram just under the near-peak level. Detect that bump (see ARCHITECTURE §2.6 for
+  the three conditions); a sine's arcsine distribution also rises toward its peak, which is what the
+  "decaying below the bump" condition rejects. Leave out samples at an exact plateau's level so a
+  decoder that clamps the overshoot does not hide it. Report only (`treatable: false`): the codec
+  discarded the band a repair would need.
+- **Oracle**: music clipped ×2/×3, then a 16 kHz brick wall (and real MP3/AAC in the E2E); negatives
+  must include clean, limited and pure-sine material, which is where the first two feature ideas
+  (peak width, mass above) failed.
 
 ## 3. Clicks and crackle
 

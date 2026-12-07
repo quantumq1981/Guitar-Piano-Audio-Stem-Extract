@@ -14,6 +14,8 @@ import type { AnalysisReport, EnhanceSettings, EqBand, Explanation, PlanPurpose,
 import { TONAL_THRESHOLDS } from './analyze.ts';
 import { DEFAULT_CEILING_DBTP } from '../dsp/true-peak.ts';
 import { DECLIP_BOUNDS_MS } from './declip.ts';
+import { DEESS_DEFAULTS } from './deess.ts';
+
 
 export const ENHANCE_BOUNDS = {
   declipMaxRunMs: { min: DECLIP_BOUNDS_MS.min, max: DECLIP_BOUNDS_MS.max, step: DECLIP_BOUNDS_MS.step },
@@ -24,6 +26,9 @@ export const ENHANCE_BOUNDS = {
   eqGainDb: { min: -6, max: 3, step: 0.5 },
   eqFreqHz: { min: 40, max: 16000, step: 1 },
   eqQ: { min: 0.3, max: 4, step: 0.1 },
+  deessFreqHz: { min: 4000, max: 10000, step: 100 },
+  deessThresholdDb: { min: -30, max: 0, step: 0.5 },
+  deessMaxReductionDb: { min: 0, max: 10, step: 0.5 },
   compThresholdDb: { min: -50, max: 0, step: 0.5 },
   compRatio: { min: 1, max: 3, step: 0.1 },
   compAttackMs: { min: 1, max: 100, step: 1 },
@@ -54,6 +59,7 @@ export function neutralSettings(): EnhanceSettings {
     hum: { enabled: false, fundamentalHz: 60, harmonics: 3, q: 30 },
     denoise: { enabled: false, reductionDb: 6 },
     eq: { enabled: false, bands: [] },
+    deess: { enabled: false, freqHz: DEESS_DEFAULTS.freqHz, thresholdDb: DEESS_DEFAULTS.thresholdDb, maxReductionDb: DEESS_DEFAULTS.maxReductionDb },
     compressor: { enabled: false, thresholdDb: -24, ratio: 1.5, attackMs: 15, releaseMs: 200 },
     stereo: { enabled: false, mode: 'keep', width: 1 },
     mix: { wet: 1 },
@@ -84,6 +90,12 @@ export function clampSettings(s: EnhanceSettings): EnhanceSettings {
         q: clamp(b.q, B.eqQ),
         purpose: String(b.purpose),
       })),
+    },
+    deess: {
+      enabled: !!s.deess.enabled,
+      freqHz: clamp(s.deess.freqHz, B.deessFreqHz),
+      thresholdDb: clamp(s.deess.thresholdDb, B.deessThresholdDb),
+      maxReductionDb: clamp(s.deess.maxReductionDb, B.deessMaxReductionDb),
     },
     compressor: {
       enabled: !!s.compressor.enabled,
@@ -189,10 +201,6 @@ export function planTreatment(report: AnalysisReport, purpose: PlanPurpose = 'ma
       const g = -Math.min(4, Math.max(1, (t.harsh - TONAL_THRESHOLDS.harsh) * 0.75 + 1.5));
       bands.push({ kind: 'peak', freqHz: 3500, gainDb: r1(g), q: 1.2, purpose: 'Harsh upper-mids' });
     }
-    if (has('sibilance') && t.sibilance !== null && report.sampleRate >= 22050) {
-      const g = -Math.min(4, Math.max(1, (t.sibilance - TONAL_THRESHOLDS.sibilance) * 0.75 + 1.5));
-      bands.push({ kind: 'peak', freqHz: 6500, gainDb: r1(g), q: 2, purpose: 'Sibilance' });
-    }
     if (has('thin') && t.lowMid !== null) {
       bands.push({ kind: 'lowshelf', freqHz: 180, gainDb: r1(Math.min(3, (TONAL_THRESHOLDS.thin - t.lowMid) * 0.3 + 1)), q: 0.7, purpose: 'Thin low end' });
     }
@@ -206,6 +214,16 @@ export function planTreatment(report: AnalysisReport, purpose: PlanPurpose = 'ma
     untreated.push({ stage: 'eq', text: 'Tonal balance is left as recorded before separation.' });
   }
   const eq = { enabled: bands.length > 0, bands };
+
+  // De-esser (master only): sibilance is dynamic, so it gets a dynamic cut, not an EQ bell.
+  let deess = base.deess;
+  if (master && has('sibilance') && report.sampleRate >= 22050) {
+    // Brighter than the reference → a deeper cap; dynamic sibilance alone → the default.
+    const tonalExcess = t.sibilance !== null ? t.sibilance - TONAL_THRESHOLDS.sibilance : 0;
+    const maxReductionDb = r1(Math.min(DEESS_DEFAULTS.plannerMaxDb, Math.max(DEESS_DEFAULTS.maxReductionDb, tonalExcess + 3)));
+    deess = { enabled: true, freqHz: DEESS_DEFAULTS.freqHz, thresholdDb: DEESS_DEFAULTS.thresholdDb, maxReductionDb };
+    explanations.push({ stage: 'deess', text: `De-ess around ${DEESS_DEFAULTS.freqHz / 1000} kHz: only while that band is within ${-DEESS_DEFAULTS.thresholdDb} dB of the whole signal ("s", "t", "sh"; ${r1(report.sibilantShare * 100)} % of the time here), by at most ${maxReductionDb} dB.` });
+  }
 
   // Compressor (master only)
   let compressor = base.compressor;
@@ -263,6 +281,10 @@ export function planTreatment(report: AnalysisReport, purpose: PlanPurpose = 'ma
     untreated.push({ stage: 'declip', text: `Clips longer than ${DECLIP_BOUNDS_MS.max} ms cannot be rebuilt; they are left as recorded.` });
   }
 
-  const settings = clampSettings({ declip, dc, highpass, hum, denoise, eq, compressor, stereo, mix: { wet: 1 }, output });
+  if (has('clipping-encoded')) {
+    untreated.push({ stage: 'declip', text: 'Clipping that went through MP3/AAC afterwards cannot be rebuilt: its peaks are no longer flat. Reported only.' });
+  }
+
+  const settings = clampSettings({ declip, dc, highpass, hum, denoise, eq, deess, compressor, stereo, mix: { wet: 1 }, output });
   return { purpose, settings, explanations, untreated };
 }

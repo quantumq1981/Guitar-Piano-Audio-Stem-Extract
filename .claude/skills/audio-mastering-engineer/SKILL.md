@@ -57,7 +57,9 @@ ACX one needs an RMS + noise-floor check the engine does not have yet — do not
   for "how loud" — a stem would be averaged over its own silence.
 - Tonal balance relative to the 450–2500 Hz band; skip judging when that band holds < 1 % of the
   energy (pure tones made phantom findings).
-- Clipping: plateaus of ≥ 3 samples near the peak; report-only (no declipper yet).
+- Clipping: plateaus of ≥ 3 samples at each polarity's extreme (`findClipRuns`); runs ≤ 2 ms are
+  rebuilt first in the chain (`declip.ts`), longer ones stay. Restored peaks exceed the old clip level,
+  so never declip after gain/limiting.
 - Noise floor: p10 of 50 ms frame RMS, trusted only when quiet frames are steady and SNR ≥ 12 dB;
   otherwise say "cannot measure", never guess.
 
@@ -73,6 +75,6 @@ ACX one needs an RMS + noise-floor check the engine does not have yet — do not
 
 ## Honest-limit copy
 
-Say what is not done: no declipping, no dynamic de-esser (fixed EQ cut only), steady noise only,
+Say what is not done: clips > 4 ms and codec-smeared clipping are not repaired, no dynamic de-esser (fixed EQ cut only), steady noise only,
 no MP3 (no licensed encoder), compressed formats decoded at 44.1 kHz. Tag every figure [M]/[V]/[E].
 For restoration algorithms see `dsp-restoration-algorithms`.

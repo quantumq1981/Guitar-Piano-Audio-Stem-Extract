@@ -18,6 +18,7 @@ import { FFT } from '../dsp/fft.ts';
 import { LoudnessMeter, percentile } from '../dsp/loudness.ts';
 import { TruePeakMeter, toDb } from '../dsp/true-peak.ts';
 import { applyCascade, highpass, notch } from './biquad.ts';
+import { DECLIP_BOUNDS_MS, findClipRuns } from './declip.ts';
 import type { Biquad } from '../dsp/loudness.ts';
 import type { AnalysisReport, Finding, HumEstimate, Measurement, NoiseProfile, Recording, TonalProfile } from './types.ts';
 
@@ -25,10 +26,7 @@ import type { AnalysisReport, Finding, HumEstimate, Measurement, NoiseProfile, R
 export const SILENCE_PEAK = 1e-4;
 /** |mean| above this is a DC offset worth removing (−46 dBFS). */
 export const DC_THRESHOLD = 0.005;
-/** Consecutive samples at the channel's exact peak that count as one clip event. */
-export const CLIP_RUN = 3;
-/** A plateau only counts as clipping when the peak is at least this high (−6 dBFS). */
-export const CLIP_MIN_PEAK = 0.5;
+// Clip detection lives in declip.ts (`findClipRuns`) so the finding and the repair read the same runs.
 /** FFT size of the de-noiser; the noise profile is measured with the same window. */
 export const DENOISE_FFT = 2048;
 /** Analysis frames are capped so a long file costs the same as a 1-minute one. */
@@ -282,8 +280,8 @@ function correlation(a: Float32Array, b: Float32Array): { corr: number | null; b
   return { corr, balanceDb, identical: maxDiff < 1e-6 };
 }
 
-/** Peak, DC, clip plateaus and non-finite count for one channel. */
-function channelStats(ch: Float32Array): { peak: number; dc: number; clipEvents: number; clippedSamples: number; nonFinite: number } {
+/** Peak, DC, clip plateaus (`findClipRuns`, per polarity) and non-finite count for one channel. */
+function channelStats(ch: Float32Array): { peak: number; dc: number; clipEvents: number; clippedSamples: number; longestClip: number; nonFinite: number } {
   let peak = 0, sum = 0, nonFinite = 0;
   for (let i = 0; i < ch.length; i++) {
     const v = ch[i]!;
@@ -295,24 +293,14 @@ function channelStats(ch: Float32Array): { peak: number; dc: number; clipEvents:
     const a = Math.abs(v);
     if (a > peak) peak = a;
   }
-  let clipEvents = 0, clippedSamples = 0;
-  if (peak >= CLIP_MIN_PEAK) {
-    // A clipped (or clipped-then-normalised) waveform repeats its exact extreme value.
-    const level = peak - 1e-6;
-    let run = 0;
-    for (let i = 0; i <= ch.length; i++) {
-      const v = i < ch.length ? ch[i]! : 0;
-      if (Number.isFinite(v) && Math.abs(v) >= level) run++;
-      else {
-        if (run >= CLIP_RUN) {
-          clipEvents++;
-          clippedSamples += run;
-        }
-        run = 0;
-      }
-    }
+  // A clipped (or clipped-then-normalised) waveform repeats its exact extreme value.
+  const runs = findClipRuns(ch);
+  let clippedSamples = 0, longestClip = 0;
+  for (const r of runs) {
+    clippedSamples += r.length;
+    if (r.length > longestClip) longestClip = r.length;
   }
-  return { peak, dc: ch.length > 0 ? sum / ch.length : 0, clipEvents, clippedSamples, nonFinite };
+  return { peak, dc: ch.length > 0 ? sum / ch.length : 0, clipEvents: runs.length, clippedSamples, longestClip, nonFinite };
 }
 
 /** Full analysis. Pure and deterministic; cost is linear in length with capped spectral work. */
@@ -342,6 +330,7 @@ export function analyzeRecording(rec: Recording): AnalysisReport {
     dcOffset: stats.map((s) => s.dc),
     clipEvents: stats.reduce((a, s) => a + s.clipEvents, 0),
     clippedSamples: stats.reduce((a, s) => a + s.clippedSamples, 0),
+    longestClipMs: (Math.max(0, ...stats.map((s) => s.longestClip)) / sampleRate) * 1000,
   };
   if (silent) {
     findings.push({
@@ -377,11 +366,19 @@ export function analyzeRecording(rec: Recording): AnalysisReport {
 
   if (base.clipEvents > 0) {
     const frac = base.clippedSamples / (n * channelCount);
+    const repairable = base.longestClipMs <= DECLIP_BOUNDS_MS.max;
     findings.push({
-      id: 'clipping', severity: base.clipEvents > 10 || frac > 1e-4 ? 'major' : 'minor', basis: 'measured', treatable: false,
+      id: 'clipping', severity: base.clipEvents > 10 || frac > 1e-4 ? 'major' : 'minor', basis: 'measured', treatable: true,
       title: 'Clipping',
-      detail: 'The waveform is flattened at its peak level in places. Clipped peaks cannot be restored here; the output limiter only stops it getting worse. If you can, record again with the input gain lower.',
-      measurements: [m('Clip events', base.clipEvents, ''), m('Clipped samples', base.clippedSamples, ''), m('Sample peak', base.samplePeakDb, 'dBFS')],
+      detail: repairable
+        ? 'The waveform is flattened at its peak level in places. Short flattened peaks like these can be rebuilt from the waveform around them; the result is an estimate, not the original. If you can, record again with the input gain lower.'
+        : `The waveform is flattened at its peak level in places, some for longer than ${DECLIP_BOUNDS_MS.max} ms. Short ones can be rebuilt from the waveform around them; the long ones cannot be restored. If you can, record again with the input gain lower.`,
+      measurements: [
+        m('Clip events', base.clipEvents, ''),
+        m('Clipped samples', base.clippedSamples, ''),
+        m('Longest clip', Math.round(base.longestClipMs * 100) / 100, 'ms'),
+        m('Sample peak', base.samplePeakDb, 'dBFS'),
+      ],
     });
   }
 

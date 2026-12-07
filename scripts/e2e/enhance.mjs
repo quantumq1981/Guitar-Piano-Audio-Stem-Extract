@@ -49,6 +49,12 @@ function faultyTake(seconds) {
 const faulty = faultyTake(8);
 const faultyPath = join(dir, 'faulty take.wav');
 writeFileSync(faultyPath, encodeWav(faulty, { sampleRate: SR, channels: 2, sampleFormat: 'pcm24' }));
+// Three tones (peak ≈ 1) hard-clipped at 0.55: plateaus of a few samples to ~1 ms, the declipper's home ground.
+const clipClean = Float32Array.from({ length: 3 * SR }, (_, i) => 0.5 * Math.sin(2 * Math.PI * 220 * i / SR + 1) + 0.3 * Math.sin(2 * Math.PI * 331 * i / SR + 2) + 0.2 * Math.sin(2 * Math.PI * 497 * i / SR + 3));
+const CLIP_AT = 0.55;
+const clipDamaged = clipClean.map((v) => Math.max(-CLIP_AT, Math.min(CLIP_AT, v)));
+const clippedPath = join(dir, 'clipped take.wav');
+writeFileSync(clippedPath, encodeWav([clipDamaged, clipDamaged.slice()], { sampleRate: SR, channels: 2, sampleFormat: 'pcm24' }));
 const silentPath = join(dir, 'silence.wav');
 writeFileSync(silentPath, encodeWav([new Float32Array(3 * SR)], { sampleRate: SR, channels: 1, sampleFormat: 'pcm16' }));
 const garbagePath = join(dir, 'not audio.mp3');
@@ -150,6 +156,34 @@ await page.getByRole('button', { name: 'Reset to original' }).click();
 check((await page.getByRole('radio', { name: 'A · Original' }).getAttribute('aria-checked')) === 'true', 'reset returns to the original');
 await page.getByRole('button', { name: 'Undo' }).click();
 check(true, 'and undo is still available');
+
+console.log('Clipped take → Clip repair');
+await page.locator('.enhance-source input[type=file]').setInputFiles(clippedPath);
+await page.getByRole('heading', { name: 'What the analysis found' }).waitFor({ timeout: 60_000 });
+await page.locator('.finding strong', { hasText: 'Clipping' }).waitFor({ timeout: 30_000 });
+check(true, 'clipping is reported');
+await page.getByRole('button', { name: 'Auto Enhance' }).click();
+await page.getByText('Measured on the enhanced audio').waitFor({ timeout: 60_000 });
+const clipExplained = await page.locator('.explain li').allInnerTexts();
+check(clipExplained.some((t) => t.startsWith('Clip repair')), 'the plan explains the clip repair');
+check(!clipExplained.join(' ').includes('not implemented'), 'no "not implemented" copy is left');
+// Bypass every other stage: what is saved is then the repair, scaled once by the ceiling trim.
+const heads = page.locator('fieldset.stage', { hasNotText: 'Clip repair' }).locator('.stage__head input[type=checkbox]');
+for (let i = 0; i < (await heads.count()); i++) if (await heads.nth(i).isChecked()) await heads.nth(i).uncheck();
+await page.waitForFunction(() => !document.querySelector('.enhance-progress') && !document.evaluate("//button[contains(., 'Save enhanced WAV')]", document, null, 9, null).singleNodeValue?.disabled, null, { timeout: 60_000 });
+const rebuilt = await page.locator('.facts div', { hasText: 'Clips rebuilt' }).locator('dd').innerText().catch(() => '');
+check(parseInt(rebuilt, 10) > 0, `the render reports rebuilt clips (${rebuilt})`);
+const [clipDl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save enhanced WAV' }).click()]);
+const clipSavedPath = join(dir, `declipped-${clipDl.suggestedFilename()}`);
+await clipDl.saveAs(clipSavedPath);
+const declipped = decodeWav(new Uint8Array(readFileSync(clipSavedPath))).channels[0];
+let num = 0, den = 0;
+for (let i = 0; i < clipClean.length; i++) if (Math.abs(clipDamaged[i]) < CLIP_AT - 1e-6) { num += declipped[i] * clipDamaged[i]; den += declipped[i] * declipped[i]; }
+const k = num / den; // undoes the one scalar trim, fitted on the samples that were never clipped
+let eBefore = 0, eAfter = 0;
+for (let i = 0; i < clipClean.length; i++) if (Math.abs(clipDamaged[i]) >= CLIP_AT - 1e-6) { eBefore += (clipDamaged[i] - clipClean[i]) ** 2; eAfter += (declipped[i] * k - clipClean[i]) ** 2; }
+const gainDb = 10 * Math.log10(eBefore / eAfter);
+check(gainDb >= 10, `error over the clipped samples fell ${gainDb.toFixed(1)} dB in the saved file`);
 
 console.log('Silent and broken input');
 await page.locator('.enhance-source input[type=file]').setInputFiles(silentPath);

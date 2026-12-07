@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WavFormat } from '@stemsplit/core';
 import { WAV_HEADER_BYTES, encodeWav, peakEnvelope } from '@stemsplit/core';
-import { WavSourceError, wavFileSource } from '../src/platform/wav-source.ts';
+import { WavSourceError, liveWavSource, wavFileSource } from '../src/platform/wav-source.ts';
 
 const RATE = 44_100;
 const stereo24: WavFormat = { sampleRate: RATE, channels: 2, sampleFormat: 'pcm24' };
@@ -135,5 +135,79 @@ describe('wavFileSource', () => {
     await expect(src.read(-1, 4, out)).rejects.toThrow(RangeError);
     await expect(src.read(1.5, 4, out)).rejects.toThrow(RangeError);
     await expect(src.read(0, -4, out)).rejects.toThrow(RangeError);
+  });
+});
+
+describe('liveWavSource (a stem still being written)', () => {
+  const full = encodeWav([ramp(1_000), ramp(1_000, -1)], stereo24);
+  const stride = 6;
+  /** The file as it stands with `frames` frames written: header (claiming 1000) plus those frames. */
+  const upTo = (frames: number) => new Blob([full.slice(0, WAV_HEADER_BYTES + frames * stride) as Uint8Array<ArrayBuffer>]);
+
+  it('reports what is on disk now, from a fresh File every time', async () => {
+    let written = 100;
+    let opens = 0;
+    const src = await liveWavSource(async () => {
+      opens++;
+      return upTo(written);
+    });
+    expect(src.totalFrames).toBe(1_000);
+    expect(await src.available()).toBe(100);
+    written = 640;
+    expect(await src.available()).toBe(640);
+    const out = [new Float32Array(4), new Float32Array(4)];
+    await src.read(600, 4, out);
+    expect(out[0]![0]).toBeCloseTo(600 / 1_000, 5);
+    expect(out[1]![3]).toBeCloseTo(-603 / 1_000, 5);
+    expect(opens).toBe(4); // create, available ×2, read: never a cached File
+  });
+
+  it('fails loudly when asked past what is on disk, rather than playing silence', async () => {
+    const src = await liveWavSource(async () => upTo(100));
+    await expect(src.read(90, 20, [new Float32Array(20), new Float32Array(20)])).rejects.toThrow(WavSourceError);
+  });
+
+  it('re-opens a snapshot that went stale under a write, and gives up on anything else', async () => {
+    const stale = (name: string) => Object.assign(new Error('snapshot changed'), { name });
+    /** Open 1 serves the header; open 2 hands out a snapshot a write has made stale; later opens are fresh. */
+    const flaky = (name: string) => {
+      let opens = 0;
+      return async () => {
+        const b = upTo(1_000);
+        if (++opens !== 2) return b;
+        return { size: b.size, slice: () => ({ arrayBuffer: () => Promise.reject(stale(name)) }) } as unknown as Blob;
+      };
+    };
+    const out = [new Float32Array(4), new Float32Array(4)];
+    for (const name of ['NotReadableError', 'NotFoundError']) {
+      const src = await liveWavSource(flaky(name));
+      await src.read(10, 4, out);
+      expect(out[0]![0]).toBeCloseTo(10 / 1_000, 5);
+    }
+    // The first open serves the header; every later one is stale: retries run out, the error surfaces.
+    let opens = 0;
+    const never = await liveWavSource(async () => {
+      opens++;
+      if (opens === 1) return upTo(1_000);
+      return { size: 0, slice: () => ({ arrayBuffer: () => Promise.reject(stale('NotReadableError')) }) } as unknown as Blob;
+    });
+    await expect(never.read(0, 4, out)).rejects.toMatchObject({ name: 'NotReadableError' });
+    // Other errors are not retried.
+    let other = 0;
+    const broken = await liveWavSource(async () => {
+      other++;
+      if (other === 1) return upTo(1_000);
+      return { size: 0, slice: () => ({ arrayBuffer: () => Promise.reject(new TypeError('boom')) }) } as unknown as Blob;
+    });
+    await expect(broken.read(0, 4, out)).rejects.toThrow('boom');
+    expect(other).toBe(2);
+  });
+
+  it('accepts a finished file, and refuses a file with no header yet or a foreign one', async () => {
+    expect(await (await liveWavSource(async () => upTo(1_000))).available()).toBe(1_000);
+    await expect(liveWavSource(async () => new Blob([full.slice(0, 20) as Uint8Array<ArrayBuffer>]))).rejects.toThrow(/not started/);
+    const bad = full.slice(0, 200);
+    bad[0] = 0x58;
+    await expect(liveWavSource(async () => new Blob([bad as Uint8Array<ArrayBuffer>]))).rejects.toThrow(/invalid/);
   });
 });

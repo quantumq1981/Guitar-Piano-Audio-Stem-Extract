@@ -5,6 +5,7 @@ import {
 } from '@stemsplit/core';
 import { decodeForModel, probeDuration } from '../audio/decode.ts';
 import { STAGE4_STEM_DIRECTORY, STAGE4_STEM_SAMPLE_FORMAT, type Stage4Message, type Stage4Request } from '../inference/stage4-protocol.ts';
+import { runStemFile } from '../inference/device-run-protocol.ts';
 const KEY = 'stemsplit.experimentalBenchmark';
 const THREADS_KEY = 'stemsplit.stage4Threads';
 function savedThreads(): number {
@@ -48,7 +49,7 @@ async function storageProblem(): Promise<string | null> {
       'open the page in a normal tab to separate a song. The Stage IV memory test below still works here.';
   }
 }
-const STEM_FILES = IO.stems.map(stem => `${stem}.wav`);
+const STEM_FILES = IO.stems.map(runStemFile);
 const STEM_FORMAT = {sampleRate: IO.sampleRate, channels: IO.channels, sampleFormat: STAGE4_STEM_SAMPLE_FORMAT} as const;
 const mb = (bytes: number) => `${(bytes / 1e6).toFixed(0)} MB`;
 

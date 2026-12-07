@@ -4,13 +4,16 @@ import { STEM_LABELS, formatClock, peakEnvelope, scaleEnvelopes } from '@stemspl
 import { downloadBlob, shareFiles } from '../audio/export.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
+import { tonalFiles } from '../audio/key-analysis-protocol.ts';
 import { useDiskMixer } from '../audio/use-disk-mixer.ts';
+import { useSongKey } from '../audio/use-song-key.ts';
 import { usePractice } from '../audio/use-practice.ts';
 import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
 import { opfsBeatGridStore } from '../platform/disk-store.ts';
 import { wavFileSource } from '../platform/wav-source.ts';
 import { BeatControls } from './BeatControls.tsx';
+import { MixPresets } from './MixPresets.tsx';
 import { PracticeControls } from './PracticeControls.tsx';
 import { SyncedTransport } from './SyncedTransport.tsx';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
@@ -72,6 +75,9 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   const player = mixer.kind === 'ready' ? mixer.player : null;
   const practice = usePractice(player);
   const stemFiles = useMemo(() => (complete ? complete.stems.map((s) => s.file) : []), [complete]);
+  // The key is estimated only where it is shown: with the synced mixer's key control.
+  const keyFiles = useMemo(() => (complete && player ? tonalFiles(complete.stems) : []), [complete, player]);
+  const songKey = useSongKey(keyFiles);
   // Every waveform has the same bin count and spans the song, so one set of marks serves all rows.
   const binCount = waves ? (Object.values(waves)[0]?.length ?? 0) : 0;
   const marks = practice.marksFor(binCount, clock.duration);
@@ -186,7 +192,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
       )}
 
       {player && <SyncedTransport player={player} clock={clock} practice={practice} />}
-      {player && <PracticeControls value={practice.stretch} status={clock.stretchStatus} onChange={practice.setStretch} />}
+      {player && <PracticeControls value={practice.stretch} status={clock.stretchStatus} onChange={practice.setStretch} songKey={songKey} />}
       {player && (
         <BeatControls
           files={stemFiles}
@@ -212,6 +218,7 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
         />
       )}
 
+      {synced && <MixPresets stems={complete.stems.map((s) => s.stem)} channels={channels} onChange={setChannels} />}
       <ul className="stem-list">
         {urls.map(({ stem, file, url }) => {
           const on = active === stem;

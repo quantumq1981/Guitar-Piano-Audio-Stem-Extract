@@ -3,6 +3,11 @@ import type { SeparationProgress, StemName } from '@stemsplit/core';
 
 /** OPFS directory of the main app's stored run (the experimental card uses its own). */
 export const DEVICE_RUN_DIRECTORY = 'device-run';
+/**
+ * A stem's file name inside any run directory. The ONE place it is spelled: the
+ * run writes it and progressive playback reads it while it grows.
+ */
+export const runStemFile = (stem: string): string => `${stem}.wav`;
 /** Stems are 24-bit PCM WAV, as the server exports by default (16-bit measurably limited quiet stems). */
 export const DEVICE_RUN_SAMPLE_FORMAT = 'pcm24';
 

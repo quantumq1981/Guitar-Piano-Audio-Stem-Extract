@@ -77,7 +77,9 @@ export function useSeparation() {
   const scope = usableScope(chosenScope, client !== null);
   const [stored, setStored] = useState<StoredDeviceRun | null>(null);
   const diskRun = useRef<DiskRunHandle | null>(null);
-  const [diskActive, setDiskActive] = useState(false);
+  /** Stems of the disk run in progress, in file order; null when none runs. */
+  const [diskOutputs, setDiskOutputs] = useState<readonly StemName[] | null>(null);
+  const diskActive = diskOutputs !== null;
   /** The stored-run scan is in flight (a run just ended, or the page just loaded). */
   const [scanning, setScanning] = useState(true);
 
@@ -199,9 +201,9 @@ export function useSeparation() {
   }
 
   /** Drives a disk-path run (start or resume) to its end, a pause, or an error. */
-  async function driveDisk(handle: DiskRunHandle): Promise<void> {
+  async function driveDisk(handle: DiskRunHandle, outputs: readonly StemName[]): Promise<void> {
     diskRun.current = handle;
-    setDiskActive(true);
+    setDiskOutputs(outputs);
     try {
       const { clipped } = await handle.done;
       setPhase({ kind: 'disk-done', clipped });
@@ -211,7 +213,7 @@ export function useSeparation() {
     } finally {
       diskRun.current = null;
       setScanning(true); // the outcome screen waits for the scan below
-      setDiskActive(false);
+      setDiskOutputs(null);
       await refreshStored();
       void gatherCapabilities().then(setCaps); // storage changed
     }
@@ -233,7 +235,8 @@ export function useSeparation() {
     // Own buffers, so they can be transferred; the decoded AudioBuffer is then free to be collected.
     const left = input.left.slice();
     const right = input.right.slice();
-    await driveDisk(runOnDisk({ type: 'start', left, right, outputs: deviceOutputs(scope), threads, source: { name: f.name, bytes: f.size } }, diskCallbacks));
+    const outputs = deviceOutputs(scope);
+    await driveDisk(runOnDisk({ type: 'start', left, right, outputs, threads, source: { name: f.name, bytes: f.size } }, diskCallbacks), outputs);
   }
 
   const resumeStored = useCallback(async () => {
@@ -246,7 +249,7 @@ export function useSeparation() {
       current = await gatherCapabilities();
       setCaps(current);
     }
-    await driveDisk(runOnDisk({ type: 'resume', outputs: stored.outputs, threads: deviceThreads(current) }, diskCallbacks));
+    await driveDisk(runOnDisk({ type: 'resume', outputs: stored.outputs, threads: deviceThreads(current) }, diskCallbacks), stored.outputs);
   }, [stored, caps]);
 
   const pauseDisk = useCallback(() => diskRun.current?.stop('you paused it'), []);
@@ -341,6 +344,7 @@ export function useSeparation() {
     resumeStored,
     pauseDisk,
     diskActive,
+    diskOutputs,
     deleteStored,
     clearCrash,
   };

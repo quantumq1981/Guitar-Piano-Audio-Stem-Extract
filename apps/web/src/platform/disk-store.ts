@@ -18,7 +18,7 @@ import {
   resumeExpectationFor,
   storedStem,
 } from '@stemsplit/core';
-import { DEVICE_RUN_DIRECTORY } from '../inference/device-run-protocol.ts';
+import { DEVICE_RUN_DIRECTORY, runStemFile } from '../inference/device-run-protocol.ts';
 import type { BeatGridStore } from '../audio/beat-grid-store.ts';
 
 export interface StoredStemFile {
@@ -76,7 +76,7 @@ export async function scanDeviceRun(): Promise<StoredDeviceRun | null> {
   // Finished: every output stem's header promises the whole song and the file holds it (the song file is gone).
   const stems: StoredStemFile[] = [];
   for (const stem of outputs) {
-    const file = files.get(`${stem}.wav`);
+    const file = files.get(runStemFile(stem));
     if (!file) break;
     const { state, frames } = storedStem(new Uint8Array(await file.slice(0, WAV_HEADER_BYTES).arrayBuffer()), file.size);
     if (state !== 'complete' || frames !== manifest.totalFrames) break;
@@ -101,7 +101,7 @@ export async function scanDeviceRun(): Promise<StoredDeviceRun | null> {
   }
   const d = decideResume(manifest, expectation, {
     inputBytes: files.get(RUN_INPUT_FILE)?.size ?? null,
-    stemBytes: outputs.map((s) => files.get(`${s}.wav`)?.size ?? null),
+    stemBytes: outputs.map((s) => files.get(runStemFile(s))?.size ?? null),
   });
   if (d.kind === 'resume') return { state: 'stopped', sourceName: manifest.source.name, outputs, done: d.startChunk, total: d.plan.chunks.length, bytes };
   return { state: 'unusable', reason: d.kind === 'unusable' ? d.reason : 'its stems are inconsistent', bytes };

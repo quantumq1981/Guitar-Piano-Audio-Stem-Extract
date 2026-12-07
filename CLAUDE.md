@@ -8,6 +8,8 @@
 - `packages/server` — Tier 1: onnxruntime-node runner, FFmpeg adapters, pipeline, file-backed JobStore, FIFO worker,
   node:http API, CLI (`src/cli.ts`). `scripts/` holds measurement tools (mem-probe, compare-models, segment-consistency).
 - `apps/web` — Tier 2 React PWA: capability probe, inference worker (onnxruntime-web), server client, stem player, SW.
+- Song key: `dsp/key.ts` (core) + `audio/key-analysis.worker.ts`; mix presets in `audio/mix-logic.ts`.
+- Progressive playback: `dsp/progressive.ts` (core), `liveWavSource`, feeder live mode, `components/ListenWhileWorking.tsx`.
 - `packages/core/src/enhance/` — adaptive cleanup/enhance/master engine (analysis → bounded plan → offline render), UI `#enhance`.
 - `docs/ARCHITECTURE.md` (design + measured numbers), `docs/API.md` (contract). `scripts/fold_webgpu.py`, `scripts/e2e/`.
 - Mobile inference: on-device separation runs in the main app (phones/tablets on the disk path since 2026-11-26); the experimental
@@ -122,7 +124,67 @@ measurements that exist in this repo; keep them true when the code moves (they a
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-06, latest) — adaptive cleanup / enhancement / mastering (`#enhance`)
+## Status (2026-12-07, latest) — listen while it works (progressive playback)
+
+The Working screen of an on-device (disk-path) run offers **Listen while it works** once ≥ 10 s of every stem is on
+disk (`canListen`): transport, quick mixes, and a status line — "Plays to the end without stopping", "Catches up with
+the separation in about N", "Waiting for the next part…". Closing it, finishing or pausing the run unmounts the card
+and closes its player.
+
+- Core `dsp/progressive.ts` (pure): `framesOnDisk`/`commonFrontier` (frames in EVERY stem, from file sizes alone:
+  the header already claims the whole song), `productionRate`, `waitBeforePlaySec`, `catchUpSec`, `liveListenStatus`,
+  `liveListenLine`. Tests `progressive.test.ts`.
+- `platform/wav-source.ts` `liveWavSource`: a fresh `getFile()` per read and per `available()`. **A `File` from OPFS
+  is a snapshot that a later write makes unreadable** (Chromium `NotReadableError`, WebKit `NotFoundError`) — also
+  BETWEEN `getFile()` and `arrayBuffer()`, so live reads retry with a new snapshot (`STALE_READ_RETRY_MS`). Without
+  that the E2E stalled at the start in 2 of 4 runs and 3 of 3 with the retry removed; with it 5 of 5 + 2 of 2 WebKit.
+- Feeder live mode (`FeederStart.live`): opens the stems itself, re-reads the frontier ≤ every 250 ms, never reads past
+  it and WAITS there (the epoch still spans the song, so the ring underruns and the playhead holds — underrun frames
+  do not advance it); posts `available`. `DiskStemPlayer.createLive(dir, stems, names)`, `availableFrames`, seeks
+  clamped to the frontier, and `failure`: a feeder error after start now stops playback and is reported (before, the
+  ring ran dry and the playhead froze silently — also on the stored-stems mixer).
+- One spelling of a stem's file name: `runStemFile` (`inference/device-run-protocol.ts`), used by the run, the store,
+  the benchmark card and the listen card. `useSeparation` exposes `diskOutputs` (the run's stems, file order).
+- E2E `scripts/e2e/listen.mjs` (dev-server harness `apps/web/e2e/listen.html`: a worker writes 3 stems through sync
+  access handles + the real `wavStemSink`, 12 s then 0.5 s/s): offered at 12 s, a double tap opens one player, real-time
+  playback, a seek to 19.5 s lands at the frontier, "waiting" with the playhead never past what is written and moving
+  at the run's pace, "every part is ready", plays to the end, unmount closes the player, a player that finishes opening
+  after the screen left is closed — Chromium and WebKit. Injected bugs (no frontier cap, no unmount check, no double-tap
+  guard, no stale retry) each fail it.
+- Not measured: a real separation on a phone while listening (CPU contention with a 1-thread run, iOS OPFS reads under
+  a writing worker). The card hands over to the stored-stems mixer only by the screen changing (playback stops there).
+
+## Status (2026-12-07) — song key, one-tap mixes (from the StemKit Android-port review)
+
+Source of the ideas: StemKit issue #61 (an Android port of a desktop stem app, by an outside contributor; owner
+agreed 2026-12-07; no code public, so ideas only). Taken: key detection with an override, Karaoke/Acapella presets
+(plus "No <part>" for players), progressive playback (the status above). Refused: YouTube download (ToS, impossible in a
+PWA), a native background service (we have bit-identical resume instead). Their numbers for comparison [V]:
+UVR MDX-Net 2-stem ~1.5× song length on a Dimensity 7025 vs our 6-stem Stage IV ~1.6× on an iPhone [M] —
+so a 2-stem "quality" model buys nothing; only Spleeter's ~0.2× would, and that stays an owner decision
+(one-artifact rule, no parity reference, audibly worse).
+
+- **Key** (`packages/core/src/dsp/key.ts`, pure): tonal stems summed (drums left out, `tonalFiles`) → Hann
+  frames of 16384 (≤ 600, spread over the song) → top 40 spectral peaks in 65 Hz–4.2 kHz, parabolic-interpolated
+  → 10-cent histogram → tuning offset (circular mean) → 12-bin chroma (each frame votes once) → Pearson vs
+  Krumhansl–Kessler, 24 keys. `margin < 0.05` = ambiguous: the UI names the runner-up ("A minor or C major").
+  Gates: −80 dBFS RMS, and a frame votes only if its in-range peak is within 30 dB of its strongest line —
+  without it a lone 55 Hz bass read as "E♭ major" from Hann leakage (−48 dB; 60 Hz −36 dB) [M]; the stored-stems
+  E2E found it. [M] 0.5–0.9 s per song in Node (8 songs, full mixes); runs in `audio/key-analysis.worker.ts`
+  automatically when a mixer opens (no download). All 24 synthetic cadences correct, ±35 cents detune found.
+  Real songs: plausible and stable, but no independent ground truth was available here (relative/fifth-related
+  confusions are the known failure; 3 of 8 owner songs read ambiguous).
+- **UI**: `PracticeControls` key line "Song in A minor · you hear C minor" (follows the semitone stepper) and a
+  picker (Detected / Most likely 3 / All 24). Override is per screen, NOT persisted (a stray file in an OPFS run
+  directory reads as an unfinished run; a store like `beats.json` is the way if wanted). `use-song-key.ts` tags
+  the estimate and override with the stems they belong to (`keyFor`), so a new song never shows the old key.
+- **Presets** (`audio/mix-logic.ts` `presetsFor/applyPreset/activePreset`, `components/MixPresets.tsx`): solo/mute
+  only, faders keep their levels; the lit preset follows hand-made changes. Both mixers.
+- E2E: `stem-mixer.mjs` (harness now has a vocal stem; key A major, +3 st, override, presets; `--no-beats` skips the
+  model parts) and `waveform-marks.mjs` (key worker over OPFS declines to guess; presets) — Chromium and WebKit.
+  An injected "estimate beats override" bug fails the E2E. 627 tests.
+
+## Status (2026-12-06) — adaptive cleanup / enhancement / mastering (`#enhance`)
 
 A second, independent tool on the home screen: **Clean up & master a recording** (`#enhance`). One mono or stereo
 take, recorded (MediaRecorder, voice processing off, meter, interruption keeps the take) or imported/dropped, then
@@ -233,10 +295,12 @@ checks positions, the loop span and its removal (Chromium and WebKit, `--shot` f
 - **Model**: Beat This! `small0` (MIT code and weights), exported by `scripts/beat_this_onnx.py` from a sha256-pinned
   checkpoint (TorchScript exporter: torch 2.15's dynamo exporter fails on it), opset 17, dynamic time axis. Pinned as
   `BEAT_MODEL` (`models/beat-model.ts`, 10 499 466 bytes, sha `f51d84d4…d73f0`), byte-deterministic across re-exports
-  here, rebuilt in `pages.yml`. **Portable [M, 2026-12-05]**: the first Pages deploy after PR #38 (run 47526636535)
-  rebuilt it on a GitHub runner byte-identical to the pin, and Pages serves it (10 499 466 bytes, sha verified by
-  download). The step stays `continue-on-error`, so a future toolchain drift drops only this file (the card reports the
-  download failure) instead of blocking the whole site.
+  here. **NOT portable to GitHub runners [M, 2026-12-07]**: the first deploy after PR #38 (run 47526636535) rebuilt
+  it byte-identical, but only 2 of the 8 deploys 2026-12-05..07 did; the other 6 shipped the site WITHOUT it (the
+  step is `continue-on-error`), so the live beat tools 404'd. Since this PR, `pages.yml` reuses a verified copy:
+  Actions cache keyed on the sha → the copy the live site serves → a rebuild, each checked against the pin before
+  it is deployed. Until one deploy verifies a copy, a deploy may still miss it; re-running the Pages workflow
+  ("Re-run all jobs") retries the rebuild.
   small0 over final0 [M]: 10.5 vs 83.1 MB, same median tempo on all eight songs, beat F 0.906–1.000 between them.
 - **Split of work** (the graph is the only part needing a runtime): core `dsp/log-mel.ts` (torchaudio-exact log-mel:
   Slaney mel, no area norm, `normalized="frame_length"`, reflect centre pad, `log1p(1000x)`; matches torchaudio to

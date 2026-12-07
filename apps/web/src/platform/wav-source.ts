@@ -10,7 +10,7 @@
  * or a truncated file) is rejected rather than guessed at.
  */
 import type { FrameSource } from '@stemsplit/core';
-import { WAV_HEADER_BYTES, bytesPerSample, decodePcmBlock, storedStem, type WavSampleFormat } from '@stemsplit/core';
+import { WAV_HEADER_BYTES, bytesPerSample, decodePcmBlock, framesOnDisk, storedStem, type WavSampleFormat } from '@stemsplit/core';
 
 export interface WavFileSource extends FrameSource {
   readonly channels: number;
@@ -40,13 +40,79 @@ export async function wavFileSource(file: Blob): Promise<WavFileSource> {
   if (stored.state !== 'complete') {
     throw new WavSourceError(`WAV file is ${stored.state}, not a complete canonical WAV`);
   }
+  return sourceOver(header, stored.frames, async () => file);
+}
 
+/** A `WavFileSource` over a stem that is still being written, plus how much of it is on disk. */
+export interface LiveWavSource extends WavFileSource {
+  /** Frames fully on disk now (core `framesOnDisk`), from a fresh look at the file. */
+  available(): Promise<number>;
+}
+
+/**
+ * A source over a stem the separation is still writing (progressive playback).
+ *
+ * `open` must return a FRESH `File` each call: measured 2026-12-07, a `File`
+ * taken from OPFS goes stale at the writer's next write (Chromium:
+ * `NotReadableError`, WebKit: `NotFoundError`), while `getFile()` itself keeps
+ * working under the writer's sync access handle and reports the current size.
+ * So every read and every `available()` opens anew.
+ *
+ * The header (written with the first block, already claiming the whole song)
+ * must be on disk; a partial file is accepted, an invalid one is not. Reads past
+ * what is on disk are the caller's error (the feeder reads only below the
+ * frontier) and fail loudly as a short read rather than returning silence.
+ */
+export async function liveWavSource(open: () => Promise<Blob>): Promise<LiveWavSource> {
+  const first = await open();
+  const header = new Uint8Array(await first.slice(0, WAV_HEADER_BYTES).arrayBuffer());
+  const stored = storedStem(header, first.size);
+  if (stored.state === 'invalid' || first.size < WAV_HEADER_BYTES) {
+    throw new WavSourceError(`WAV file is ${first.size < WAV_HEADER_BYTES ? 'not started' : 'invalid'}`);
+  }
+  const source = sourceOver(header, stored.frames, open, STALE_READ_RETRY_MS);
+  const stride = bytesPerSample(source.sampleFormat) * source.channels;
+  return {
+    ...source,
+    read: source.read,
+    async available() {
+      return framesOnDisk((await open()).size, stride, source.totalFrames);
+    },
+  };
+}
+
+/**
+ * A `File` from OPFS `getFile()` is a snapshot: once the file is written again,
+ * reading it fails — Chromium `NotReadableError`, WebKit `NotFoundError` [M].
+ * A file still being written can change between `getFile()` and the read, so a
+ * live read retries with a fresh snapshot. Waits in ms between attempts.
+ */
+export const STALE_READ_RETRY_MS: readonly number[] = [5, 20, 50, 100, 200, 400];
+
+/** True for the errors a stale OPFS snapshot raises. */
+export function isStaleSnapshot(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === 'NotReadableError' || name === 'NotFoundError';
+}
+
+async function readRange(open: () => Promise<Blob>, from: number, to: number, retryMs: readonly number[]): Promise<ArrayBuffer> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await (await open()).slice(from, to).arrayBuffer();
+    } catch (error) {
+      const wait = retryMs[attempt];
+      if (wait === undefined || !isStaleSnapshot(error)) throw error;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
+function sourceOver(header: Uint8Array, totalFrames: number, blob: () => Promise<Blob>, retryMs: readonly number[] = []): WavFileSource {
   const v = new DataView(header.buffer, header.byteOffset, header.byteLength);
   const channels = v.getUint16(22, true);
   const sampleRate = v.getUint32(24, true);
   const sampleFormat = formatOf(v.getUint16(34, true), v.getUint16(20, true));
   const stride = bytesPerSample(sampleFormat) * channels;
-  const totalFrames = stored.frames;
 
   // Used only when the caller wants fewer channels than the file holds: the
   // de-interleaver needs somewhere to put the ones being discarded.
@@ -74,7 +140,7 @@ export async function wavFileSource(file: Blob): Promise<WavFileSource> {
         return;
       }
       const from = WAV_HEADER_BYTES + start * stride;
-      const bytes = new Uint8Array(await file.slice(from, from + take * stride).arrayBuffer());
+      const bytes = new Uint8Array(await readRange(blob, from, from + take * stride, retryMs));
       if (bytes.byteLength !== take * stride) {
         throw new WavSourceError(`Short read at frame ${start}: wanted ${take * stride} bytes, got ${bytes.byteLength}`);
       }

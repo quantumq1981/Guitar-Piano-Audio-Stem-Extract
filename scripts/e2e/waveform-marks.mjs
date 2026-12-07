@@ -111,6 +111,14 @@ await page.waitForFunction(() => document.querySelectorAll('.stem-row svg.wave')
 await page.waitForFunction(() => document.querySelectorAll('svg.wave line.wave__bar').length > 0, null, { timeout: 15_000 }).catch(() => {});
 const counts = await page.$$eval('svg.wave', (svgs) => svgs.map((s) => s.querySelectorAll('line.wave__bar').length));
 check((await rows.count()) === 2, 'two stem rows');
+
+// The key worker reads the stored WAVs off OPFS. These stems hold a 55 Hz bass and a kick only: below the
+// estimate's 65 Hz floor and unpitched, so the honest answer is "no key", not a guess.
+const keyNote = page.locator('.practice__key .practice__note');
+await page.getByText(/No key to find|Song in /).waitFor({ timeout: 20_000 });
+check(/^No key to find/.test((await keyNote.textContent()) ?? ''), `the key worker runs on stored stems and declines to guess (${await keyNote.textContent()})`);
+const presetNames = await page.getByRole('group', { name: 'Quick mixes' }).getByRole('button').allTextContents();
+check(presetNames.join('|') === 'All|No drums|No bass', `quick mixes on stored stems, no vocal presets without vocals (${presetNames.join(', ')})`);
 check(counts.length === 2 && counts.every((n) => n === 15), `a line every 2nd bar on every row (${counts.join(', ')}, expected 15 of 30 bars)`);
 const xs = await page.$$eval('svg.wave:first-of-type line.wave__bar', (ls) => ls.slice(0, 3).map((l) => Number(l.getAttribute('x1'))));
 const bins = await page.$eval('svg.wave', (s) => Number(s.getAttribute('viewBox').split(' ')[2]));

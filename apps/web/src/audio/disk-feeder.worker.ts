@@ -15,20 +15,42 @@
  * `wavFileSource` reads through blob slices, not sync access handles, so none
  * of the OPFS locking rules apply here: terminating this worker cannot leave a
  * file locked.
+ *
+ * **Live mode** (progressive playback): the stems are still being written by the
+ * separation. The feeder opens them itself from OPFS (`liveWavSource`, a fresh
+ * `File` per read), never reads past the frontier — the frames on disk in EVERY
+ * stem — and at the frontier waits rather than ending the song: the epoch still
+ * spans the whole song, so the consumer plays silence and the playhead holds
+ * (underrun frames do not advance it) until the next part lands. The player tells
+ * "waiting for the separation" from a dropout by comparing the position with the
+ * frontier this worker reports (`available` events).
  */
 import type { BeatTimes, ClickTrack, CountIn, LoopFrames } from '@stemsplit/core';
 import { MixRing, clickTrack, epochFramesWithLead, mixRingLayout, renderClick, songRunAt } from '@stemsplit/core';
-import { type WavFileSource, wavFileSource } from '../platform/wav-source.ts';
+import { type LiveWavSource, type WavFileSource, liveWavSource, wavFileSource } from '../platform/wav-source.ts';
 
 /** Frames read from each stem per pass. 8192 frames is ~186 ms at 44.1 kHz. */
 const CHUNK_FRAMES = 8_192;
 /** How long to idle when the ring is full or the song is finished. */
 const IDLE_MS = 20;
+/** Live mode: how often the frontier is re-read (one `getFile()` per stem). */
+const FRONTIER_POLL_MS = 250;
+
+/** Stems still being written: opened by name from an OPFS directory. */
+export interface FeederLive {
+  /** Directory under the OPFS root. */
+  readonly directory: string;
+  /** One file name per stem, in lane order. */
+  readonly names: readonly string[];
+}
 
 export interface FeederStart {
   readonly type: 'start';
   readonly buffer: SharedArrayBuffer;
+  /** Finished stem files; empty in live mode. */
   readonly files: readonly Blob[];
+  /** Live mode: read the stems from OPFS as they grow. */
+  readonly live?: FeederLive;
   readonly channels: number;
   readonly capacityFrames: number;
   readonly startFrame: number;
@@ -65,10 +87,17 @@ export type FeederCommand = FeederStart | FeederSeek | FeederGrid | FeederStop;
 export type FeederEvent =
   | { readonly type: 'ready'; readonly totalFrames: number; readonly sampleRate: number }
   | { readonly type: 'seeked'; readonly frame: number; readonly epoch: number }
+  /** Live mode: frames on disk in every stem (sent at start and whenever it grows). */
+  | { readonly type: 'available'; readonly frames: number }
   | { readonly type: 'error'; readonly message: string };
 
 let ring: MixRing | null = null;
 let sources: WavFileSource[] = [];
+/** Live mode only: the same sources, for their `available()`. */
+let liveSources: LiveWavSource[] = [];
+/** Frames playable in every stem: the song's length, or the frontier in live mode. */
+let available = 0;
+let frontierCheckedAt = -Infinity;
 /** `staging[stem][channel]`, reused every pass so the loop allocates nothing. */
 let staging: Float32Array[][] = [];
 /** Song frame this epoch started at. */
@@ -92,11 +121,24 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function start(command: FeederStart): Promise<void> {
   const { buffer, files, channels, capacityFrames, startFrame } = command;
-  const lanes = files.length + (command.clickLane ? 1 : 0);
-  clickLane = command.clickLane ? files.length : -1;
-  if (files.length === 0) throw new Error('No stems to play');
+  const count = command.live ? command.live.names.length : files.length;
+  const lanes = count + (command.clickLane ? 1 : 0);
+  clickLane = command.clickLane ? count : -1;
+  if (count === 0) throw new Error('No stems to play');
 
-  sources = await Promise.all(files.map((file) => wavFileSource(file)));
+  if (command.live) {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(command.live.directory);
+    liveSources = await Promise.all(
+      command.live.names.map(async (name) => {
+        const handle = await dir.getFileHandle(name);
+        return liveWavSource(() => handle.getFile());
+      }),
+    );
+    sources = liveSources;
+  } else {
+    sources = await Promise.all(files.map((file) => wavFileSource(file)));
+  }
   const rate = sources[0]!.sampleRate;
   // Stems from one run always share a rate; a mismatch would play one stem at
   // the wrong speed, so it is refused rather than silently resampled.
@@ -107,6 +149,8 @@ async function start(command: FeederStart): Promise<void> {
   // stem sets the length of the song.
   totalFrames = sources.reduce((max, s) => Math.max(max, s.totalFrames), 0);
   sampleRate = rate;
+  available = totalFrames;
+  if (liveSources.length > 0) await refreshFrontier(true);
 
   ring = new MixRing(buffer, mixRingLayout(lanes, channels, capacityFrames));
   staging = Array.from({ length: lanes }, () =>
@@ -125,6 +169,25 @@ async function start(command: FeederStart): Promise<void> {
 
   post({ type: 'ready', totalFrames, sampleRate: rate });
   void pump();
+}
+
+/**
+ * Live mode: re-reads the frontier (at most every FRONTIER_POLL_MS unless
+ * forced) and reports it when it moved. It only ever grows: a smaller reading
+ * (a file momentarily reopened mid-write) is ignored rather than taking back
+ * frames that may already be in the ring.
+ */
+async function refreshFrontier(force = false): Promise<void> {
+  if (liveSources.length === 0 || (available >= totalFrames && !force)) return;
+  const now = performance.now();
+  if (!force && now - frontierCheckedAt < FRONTIER_POLL_MS) return;
+  frontierCheckedAt = now;
+  const each = await Promise.all(liveSources.map((s) => s.available()));
+  const frontier = Math.min(totalFrames, ...each);
+  if (force) available = frontier;
+  else if (frontier > available) available = frontier;
+  else return;
+  post({ type: 'available', frames: available });
 }
 
 /**
@@ -161,7 +224,15 @@ async function pump(): Promise<void> {
     // A loop never ends; otherwise the epoch ends with the song. Reads never
     // cross the loop's wrap, so each block is one contiguous run of the song.
     const plan = songRunAt(baseFrame, epochCursor - lead, loop, Math.min(CHUNK_FRAMES, space));
-    const frames = Math.min(plan.frames, totalFrames - plan.songFrame);
+    try {
+      await refreshFrontier();
+    } catch (error) {
+      post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    // `available` is the song's length except in live mode, where it is the frontier:
+    // reads never pass it, and reaching it waits here instead of ending the epoch.
+    const frames = Math.min(plan.frames, available - plan.songFrame);
     if (space <= 0 || frames <= 0) {
       await sleep(IDLE_MS);
       continue;

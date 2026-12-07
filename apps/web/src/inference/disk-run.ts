@@ -32,6 +32,7 @@ import {
   type StemSink,
   type WavSampleFormat,
 } from '@stemsplit/core';
+import { runStemFile } from './device-run-protocol.ts';
 
 export interface DiskRunSpec {
   /** OPFS directory of this kind of run; one run is stored at a time. */
@@ -64,7 +65,7 @@ const INPUT_BLOCK_FRAMES = 131_072;
 const LOCK_RETRY_MS = [50, 100, 200, 400, 800, 1600, 3200];
 
 const mib = (bytes: number) => (bytes / 2 ** 20).toFixed(0) + ' MiB';
-const fileOf = (stem: string) => `${stem}.wav`;
+const fileOf = runStemFile;
 
 async function runDirectory(name: string, fresh: boolean): Promise<FileSystemDirectoryHandle> {
   if (typeof FileSystemFileHandle === 'undefined' || !('createSyncAccessHandle' in FileSystemFileHandle.prototype)) {

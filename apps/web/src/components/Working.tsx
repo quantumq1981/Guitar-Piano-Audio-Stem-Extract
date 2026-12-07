@@ -1,9 +1,12 @@
 import type { FlowPhase } from '@stemsplit/core';
 import { formatEta, partProgress, workingTitle } from '@stemsplit/core';
+import type { StemName } from '@stemsplit/core';
+import { DEVICE_RUN_DIRECTORY } from '../inference/device-run-protocol.ts';
+import { ListenWhileWorking } from './ListenWhileWorking.tsx';
 import { Icon, Notice, PartBar, ProgressRing } from './ui.tsx';
 
 /** A job is running: what it is doing, how far it has got, and (on the disk path) Pause. */
-export function Working({ phase, fraction, etaSec, totalParts, songName, scopeTitle, diskActive, onPause, queuePosition }: {
+export function Working({ phase, fraction, etaSec, totalParts, songName, scopeTitle, diskActive, diskOutputs, onPause, queuePosition }: {
   phase: FlowPhase;
   /** 0–1, or null when the phase has no measurable progress. */
   fraction: number | null;
@@ -13,6 +16,8 @@ export function Working({ phase, fraction, etaSec, totalParts, songName, scopeTi
   songName: string;
   scopeTitle: string;
   diskActive: boolean;
+  /** Stems the disk run is writing, in file order (null off the disk path). */
+  diskOutputs: readonly StemName[] | null;
   onPause: () => void;
   queuePosition: number | null;
 }) {
@@ -56,6 +61,8 @@ export function Working({ phase, fraction, etaSec, totalParts, songName, scopeTi
         {parts && <PartBar done={parts.done} total={parts.total} running />}
         {diskActive && <p className="fine center">Each finished part is saved here as it goes.</p>}
       </section>
+
+      {diskOutputs && separatingHere && <ListenWhileWorking directory={DEVICE_RUN_DIRECTORY} stems={diskOutputs} />}
 
       {diskActive && (
         <Notice tone="info" icon="phone" title="Keep this page open">

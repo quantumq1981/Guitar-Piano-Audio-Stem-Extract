@@ -4,7 +4,9 @@ import { EXPORT_LEVEL_OPTIONS, STEM_LABELS, encodeWav, exportLevelById, exportLe
 import { memoryBeatGridStore } from '../audio/beat-grid-store.ts';
 import type { DiskStemSource } from '../audio/disk-stem-player.ts';
 import type { StemPlayer } from '../audio/stem-player.ts';
+import { tonalFiles } from '../audio/key-analysis-protocol.ts';
 import { useDiskMixer } from '../audio/use-disk-mixer.ts';
+import { useSongKey } from '../audio/use-song-key.ts';
 import { usePractice } from '../audio/use-practice.ts';
 import type { StemChannelState } from '../audio/mix-logic.ts';
 import { sliderToGain } from '../audio/mix-logic.ts';
@@ -12,6 +14,7 @@ import { downloadBlob, shareFiles, stemFilename, stemToWavBlob } from '../audio/
 import { buildMixdown, mixdownFilename } from '../audio/mixdown-file.ts';
 import { PROJECT_FILE_HINT, buildProjectFile } from '../audio/project-file.ts';
 import { BeatControls } from './BeatControls.tsx';
+import { MixPresets } from './MixPresets.tsx';
 import { PracticeControls } from './PracticeControls.tsx';
 import { SyncedTransport } from './SyncedTransport.tsx';
 import { Icon, Notice, STEM_COLORS, Waveform } from './ui.tsx';
@@ -65,6 +68,9 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
   const practice = usePractice(synced);
   const gridStore = useMemo(() => memoryBeatGridStore(), [player]);
   const blobFiles = useMemo(() => blobSources.map((s) => s.file), [blobSources]);
+  // Estimated only where it is shown: with the synced engine's key control.
+  const keyFiles = useMemo(() => (synced ? tonalFiles(blobSources) : []), [synced, blobSources]);
+  const songKey = useSongKey(keyFiles);
 
   // One engine at a time: once the synced one is up, the buffer player stops.
   useEffect(() => {
@@ -211,7 +217,7 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
       {synced && clock.underrunFrames > 0 && (
         <Notice tone="warn">Audio dropped {(clock.underrunFrames / synced.sampleRate).toFixed(2)} s. The stems are intact — only playback stuttered.</Notice>
       )}
-      {synced && <PracticeControls value={practice.stretch} status={clock.stretchStatus} onChange={practice.setStretch} />}
+      {synced && <PracticeControls value={practice.stretch} status={clock.stretchStatus} onChange={practice.setStretch} songKey={songKey} />}
       {synced && (
         <BeatControls
           files={blobFiles}
@@ -228,6 +234,7 @@ export function StemMixer({ player, stems, baseName }: { player: StemPlayer; ste
       {engine.kind === 'blocked' && engine.reason !== 'no-stems' && (
         <p className="practice__note">Tempo, key and the beat tools are not available on this page; the stems play together as usual.</p>
       )}
+      <MixPresets stems={stems} channels={channels} onChange={setChannels} />
       <ul className="stem-list">
         {stems.map((stem) => {
           const ch = channels[stem]!;

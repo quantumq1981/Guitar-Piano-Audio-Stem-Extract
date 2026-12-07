@@ -1,5 +1,10 @@
-import type { StretchSettings } from '@stemsplit/core';
+import type { KeyAnalysis, SongKey, StretchSettings } from '@stemsplit/core';
 import {
+  ALL_KEYS,
+  keyId,
+  keyLabel,
+  keyReadout,
+  parseKeyId,
   STRETCH_RATE_MAX,
   STRETCH_RATE_MIN,
   STRETCH_RATE_STEP,
@@ -10,6 +15,7 @@ import {
   rateLabel,
   semitoneLabel,
 } from '@stemsplit/core';
+import type { SongKeyControl } from '../audio/use-song-key.ts';
 
 /**
  * Tempo and key for the synced mixer. Speed is a slider (practice runs at 75%,
@@ -17,10 +23,12 @@ import {
  * Drums keep their pitch whatever the key: transposing a drum does not change
  * its key, it changes the drum.
  */
-export function PracticeControls({ value, status, onChange }: {
+export function PracticeControls({ value, status, onChange, songKey }: {
   value: StretchSettings;
   status: 'loading' | 'ready' | 'failed';
   onChange: (next: StretchSettings) => void;
+  /** The song's key (estimated, or the person's choice); omitted where there is none to show. */
+  songKey?: SongKeyControl;
 }) {
   const set = (patch: Partial<StretchSettings>) => onChange(normaliseStretch({ ...value, ...patch }));
   const changed = value.rate !== 1 || value.semitones !== 0;
@@ -58,6 +66,7 @@ export function PracticeControls({ value, status, onChange }: {
           </button>
         </div>
       </div>
+      {songKey && <KeyLine control={songKey} semitones={value.semitones} />}
       {(note || changed) && (
         <div className="practice__foot">
           <span className="practice__note">{note}</span>
@@ -68,6 +77,71 @@ export function PracticeControls({ value, status, onChange }: {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * "Song in A minor · you hear C minor", with a picker for when the estimate is
+ * wrong. An uncertain estimate names its runner-up ("A minor or C major"), since
+ * relative keys share every note and are the usual confusion.
+ */
+function KeyLine({ control, semitones }: { control: SongKeyControl; semitones: number }) {
+  const { state, override, setOverride } = control;
+  if (state.kind === 'idle') return null;
+  if (state.kind === 'finding') {
+    return (
+      <div className="practice__key">
+        <span className="practice__note" aria-live="polite">Finding the song’s key…</span>
+      </div>
+    );
+  }
+  const estimate: KeyAnalysis | null = state.kind === 'ready' ? state.analysis : null;
+  const readout = keyReadout(estimate, override, semitones);
+  const likely: SongKey[] = estimate ? estimate.ranked.slice(0, 3).map((k) => ({ tonic: k.tonic, mode: k.mode })) : [];
+  return (
+    <div className="practice__key">
+      <span className="practice__note" aria-live="polite">
+        {readout ? (
+          <>
+            Song in <strong>{keyLabel(readout.song)}</strong>
+            {readout.alternative && <> or {keyLabel(readout.alternative)}</>}
+            {semitones !== 0 && (
+              <>
+                {' · you hear '}
+                <strong>{keyLabel(readout.heard)}</strong>
+              </>
+            )}
+          </>
+        ) : state.kind === 'failed' ? (
+          `Could not find the key: ${state.message}`
+        ) : (
+          'No key to find in these stems.'
+        )}
+      </span>
+      <select
+        aria-label="Song key"
+        value={override ? keyId(override) : 'auto'}
+        onChange={(e) => setOverride(e.target.value === 'auto' ? null : parseKeyId(e.target.value))}
+      >
+        <option value="auto">{estimate ? `Detected (${keyLabel(estimate.key)})` : 'Set the key…'}</option>
+        {likely.length > 0 && (
+          <optgroup label="Most likely">
+            {likely.map((k) => (
+              <option key={`l${keyId(k)}`} value={keyId(k)}>
+                {keyLabel(k)}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        <optgroup label="All keys">
+          {ALL_KEYS.map((k) => (
+            <option key={keyId(k)} value={keyId(k)}>
+              {keyLabel(k)}
+            </option>
+          ))}
+        </optgroup>
+      </select>
     </div>
   );
 }

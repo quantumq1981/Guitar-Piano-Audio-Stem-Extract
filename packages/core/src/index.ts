@@ -28,5 +28,6 @@ export * from './dsp/stretch.ts';
 export * from './dsp/log-mel.ts';
 export * from './dsp/beats.ts';
 export * from './dsp/key.ts';
+export * from './dsp/progressive.ts';
 export * from './models/beat-model.ts';
 export * from './enhance/index.ts';

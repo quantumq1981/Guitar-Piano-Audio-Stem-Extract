@@ -163,7 +163,20 @@ WAV 16/24-bit at the processing rate. Nothing is uploaded. Design and guardrails
   Order 32 gave only 9.2 dB on noise; 64 is the measured knee (96 adds < 1 dB). Tests: `declip.test.ts`
   (7) + render/plan cases in `enhance.test.ts`; `enhance.mjs` "Clipped take" ALL PASS Chromium + WebKit.
   Not detected: clipping smeared by a lossy codec afterwards (no exact plateau).
-- Not done: a dynamic de-esser, MP3 export (no licensed encoder), live monitoring, a physical-phone run.
+- **De-esser + codec-smeared clipping [2026-12-07]** (one PR). `enhance/deess.ts`: stage `deess` after EQ, master
+  plan only; band = RBJ band-pass (Q 1), rest = x − band, so it is exact where nothing is reduced; detector =
+  band/full power ratio (level-independent), `sibilantExcess` shared by renderer and analyser. The static EQ
+  sibilance bell is gone. The FINDING is stricter than the TREATMENT (−3 dB, 1–30 % of active time vs −6 dB):
+  at −8 dB, 7 of 8 real masters were flagged. `detectLossyClipping` (declip.ts) reports `clipping-encoded`
+  (heuristic, not treatable) from a histogram pile-up under the near-peak level; it masks every sample AT an
+  exact plateau's level (runs ≥ 3 and their 1–2-sample stubs) and runs regardless of exact clipping, because the
+  browser's MP3 decoder clamps overshoot at ±1 and adds exact plateaus over smeared ones (found by the E2E: the
+  real MP3 fixture showed only `Clipping` before that). Tests `deess-lossy.test.ts` (10); `enhance.mjs` "MP3"
+  and "Sibilant take" sections ALL PASS Chromium + WebKit. Measured numbers: `docs/ARCHITECTURE.md` §2.6.
+  `bandOf` copies with a loop: `Float32Array.from(c, fn)` made the finding 1.0 s per stereo minute, now 0.24 s.
+  Open: an intermittent WebKit timeout at the clipped take's analysis heading (seen twice, not reproduced in
+  six later runs); `enhance.mjs` now prints the screen and page errors when it happens.
+- Not done: MP3 export (no licensed encoder), live monitoring, a physical-phone run, repairing codec-smeared clipping.
 
 ## Status (2026-12-05) — beat grid, click and bar loops (review item #9), now in both mixers
 

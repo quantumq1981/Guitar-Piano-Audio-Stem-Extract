@@ -317,3 +317,113 @@ export function declipChannel(x: Float32Array, sampleRate: number, maxRunSamples
   }
   return { repairedRuns, skippedRuns, maxRestoreDb: 20 * Math.log10(maxRatio) };
 }
+
+// ── clipping that went through a lossy codec afterwards ─────────────────────
+
+/** Thresholds of `detectLossyClipping`, measured on MP3 128/320 and AAC 128 round trips (see the PR #45 table). */
+export const LOSSY_CLIP = { minProminence: 1.3, minShare: 0.002 } as const;
+
+export interface LossyClipEstimate {
+  /** The pile-up level, relative to the channel's 99.995th-percentile |x| (≤ 1.1). */
+  readonly levelRatio: number;
+  /** Density at the pile-up over the density 12–25 % below it. Natural audio: < 1. */
+  readonly prominence: number;
+  /** Fraction of samples within ±4 % of the pile-up level. */
+  readonly share: number;
+}
+
+/**
+ * Clipping that was then encoded (MP3, AAC) no longer has an exact plateau: the codec's
+ * low-pass turns each flat top into a ripple around the clip level, with Gibbs overshoot
+ * above it, so `findClipRuns` sees nothing. What survives is the amplitude histogram: the
+ * flattened samples pile up near one level, a BUMP on top of a distribution that otherwise
+ * thins out with amplitude. Three conditions, all measured (heuristic, report-only):
+ *   1. a local density maximum between 0.6 and 1.1 of the near-peak level, at least
+ *      `minProminence` × the density 12–25 % below it (clean audio and limited masters,
+ *      with or without a codec: ≤ 1.0; clipping ×1.5 → 1.01–1.55, ×3 → 3.2–8.4);
+ *   2. the density below the bump is lower than at mid levels (0.45–0.6 of it): a pure
+ *      tone's arcsine density rises all the way to its peak, which is not clipping;
+ *   3. at least `minShare` of all samples in the bump.
+ * Samples inside exact plateaus (`findClipRuns`) are left out of the histogram: exact
+ * clipping is the other finding's, and a decoder that clamps a codec's overshoot at full
+ * scale (browsers do) adds exact plateaus ON TOP of smeared ones — both can be true.
+ * Mild clipping (×1.2) is not found. Returns the strongest channel's estimate, or null.
+ */
+export function detectLossyClipping(channels: readonly Float32Array[]): LossyClipEstimate | null {
+  let best: LossyClipEstimate | null = null;
+  for (const ch of channels) {
+    const e = lossyClipChannel(ch);
+    if (e && (!best || e.prominence > best.prominence)) best = e;
+  }
+  return best;
+}
+
+function lossyClipChannel(ch: Float32Array): LossyClipEstimate | null {
+  const n = ch.length;
+  let max = 0;
+  for (let i = 0; i < n; i++) {
+    const v = Math.abs(ch[i]!);
+    if (Number.isFinite(v) && v > max) max = v;
+  }
+  if (!(max >= CLIP_MIN_PEAK) || n < 4096) return null;
+  // Every sample AT an exact plateau's level, not only those in runs ≥ CLIP_RUN: the one- and
+  // two-sample stubs of the same clipper would otherwise pile up at that level by themselves.
+  let posLevel = Infinity, negLevel = Infinity;
+  for (const r of findClipRuns(ch)) {
+    if (r.sign > 0) posLevel = Math.min(posLevel, r.level);
+    else negLevel = Math.min(negLevel, r.level);
+  }
+  const exact = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = ch[i]!;
+    if (v >= posLevel - 1e-6 || -v >= negLevel - 1e-6) exact[i] = 1;
+  }
+  // Near-peak level: the 99.995th percentile of |x|, from a fine histogram (no sort).
+  const FINE = 8192;
+  const fine = new Uint32Array(FINE + 1);
+  let finite = 0;
+  for (let i = 0; i < n; i++) {
+    const v = Math.abs(ch[i]!);
+    if (!Number.isFinite(v) || exact[i]) continue;
+    fine[Math.min(FINE, Math.floor((v / max) * FINE))]!++;
+    finite++;
+  }
+  let above = 0;
+  let k = FINE;
+  const tail = finite * 5e-5;
+  while (k > 0 && above + fine[k]! <= tail) above += fine[k--]!;
+  const top = ((k + 1) / FINE) * max;
+  // Coarse histogram over [0, 1.2·top], smoothed over ±3 bins.
+  const B = 240;
+  const h = new Float64Array(B + 1);
+  for (let i = 0; i < n; i++) {
+    const v = Math.abs(ch[i]!);
+    if (!Number.isFinite(v) || exact[i]) continue;
+    const b = Math.round((v / top) * (B / 1.2));
+    if (b <= B) h[b]!++;
+  }
+  const sm = new Float64Array(B + 1);
+  for (let b = 0; b <= B; b++) {
+    let s = 0, c = 0;
+    for (let j = b - 3; j <= b + 3; j++) if (j >= 0 && j <= B) { s += h[j]!; c++; }
+    sm[b] = s / c;
+  }
+  const at = (x: number) => Math.min(B, Math.max(0, Math.round((x * B) / 1.2)));
+  const mean = (lo: number, hi: number) => {
+    let s = 0;
+    for (let b = at(lo); b <= at(hi); b++) s += sm[b]!;
+    return s / (at(hi) - at(lo) + 1);
+  };
+  let found: LossyClipEstimate | null = null;
+  for (let b = at(0.6); b <= at(1.1); b++) {
+    const L = (b * 1.2) / B;
+    const below = mean(0.75 * L, 0.88 * L);
+    const prominence = sm[b]! / Math.max(below, 1e-9);
+    if (prominence < LOSSY_CLIP.minProminence || (found && prominence <= found.prominence)) continue;
+    if (!(below < mean(0.45 * L, 0.6 * L))) continue; // condition 2: a decaying distribution under the bump
+    const share = (mean(0.96 * L, 1.04 * L) * (at(1.04 * L) - at(0.96 * L) + 1)) / finite;
+    if (share < LOSSY_CLIP.minShare) continue;
+    found = { levelRatio: L, prominence, share };
+  }
+  return found;
+}

@@ -48,6 +48,7 @@ const STAGE_TITLES: Readonly<Record<StageId, string>> = {
   hum: 'Hum removal',
   denoise: 'Noise reduction',
   eq: 'Adaptive EQ',
+  deess: 'De-esser',
   compressor: 'Compressor',
   stereo: 'Stereo',
   mix: 'Dry / wet',
@@ -616,6 +617,7 @@ function RenderFacts({ r }: { r: RenderReport }) {
         <Fact label="Output gain" value={fmtDb(r.outputGainDb, 'dB', true)} />
         <Fact label="Limiter, max" value={fmtDb(-r.limiterMaxReductionDb, 'dB')} />
         <Fact label="Compressor, max" value={fmtDb(-r.compressorMaxReductionDb, 'dB')} />
+        {r.deessMaxReductionDb > 0 && <Fact label="De-esser, max" value={fmtDb(-r.deessMaxReductionDb, 'dB')} />}
         {r.safetyTrimDb < 0 && <Fact label="Ceiling trim" value={fmtDb(r.safetyTrimDb, 'dB')} />}
         {(r.declipRepairedRuns > 0 || r.declipSkippedRuns > 0) && (
           <Fact label="Clips rebuilt" value={`${r.declipRepairedRuns}${r.declipSkippedRuns > 0 ? ` (${r.declipSkippedRuns} left as recorded)` : ''}`} />
@@ -717,6 +719,13 @@ function StageControls({ s, auto, channelCount, hasNoiseProfile, edit }: { s: En
         {s.eq.bands.length < 6 && (
           <button type="button" className="button button--text" onClick={() => set('eq', { enabled: true, bands: [...s.eq.bands, { kind: 'peak', freqHz: 1000, gainDb: 0, q: 1, purpose: 'Manual band' }] })}>Add a band</button>
         )}
+      </Stage>
+
+      <Stage id="deess" title={STAGE_TITLES.deess} on={s.deess.enabled} onToggle={(on) => set('deess', { ...s.deess, enabled: on })} onAuto={() => set('deess', auto.deess)}
+        note="Turns the sibilant band down only while it dominates (“s”, “t”, “sh”); the rest of the time it does nothing.">
+        <Slider id="ds-f" label="Centre" value={s.deess.freqHz} bounds={B.deessFreqHz} unit="Hz" disabled={!s.deess.enabled} onChange={(v) => set('deess', { ...s.deess, freqHz: v }, 'ds-f')} />
+        <Slider id="ds-t" label="Threshold (band vs whole)" value={s.deess.thresholdDb} bounds={B.deessThresholdDb} unit="dB" disabled={!s.deess.enabled} onChange={(v) => set('deess', { ...s.deess, thresholdDb: v }, 'ds-t')} />
+        <Slider id="ds-r" label="Maximum reduction" value={s.deess.maxReductionDb} bounds={B.deessMaxReductionDb} unit="dB" disabled={!s.deess.enabled} onChange={(v) => set('deess', { ...s.deess, maxReductionDb: v }, 'ds-r')} />
       </Stage>
 
       <Stage id="compressor" title={STAGE_TITLES.compressor} on={s.compressor.enabled} onToggle={(on) => set('compressor', { ...s.compressor, enabled: on })} onAuto={() => set('compressor', auto.compressor)}>

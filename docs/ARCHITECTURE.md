@@ -128,7 +128,9 @@ none is needed: one stereo minute at 44.1 kHz analyses in 1.2 s and renders (hum
 | Analysis | `packages/core/src/enhance/analyze.ts` | peaks + 4× true peak, BS.1770 loudness/LRA, DC, clip plateaus, hum lines (persistence ≥ 70 % of frames), noise floor of the DC/hum-cleaned mix (p10 of 50 ms RMS, only when the quiet frames are steady), tonal balance per octave vs a pink reference, L/R correlation and balance |
 | Plan | `enhance/plan.ts` | measured findings → bounded settings + one sentence per stage; `ENHANCE_BOUNDS` is also the UI's slider range |
 | Declip | `enhance/declip.ts` | clip runs per polarity (`findClipRuns`, shared with the analyser); runs ≤ `maxRunMs` (0.5–4, default 2) rebuilt by least-squares AR(64) interpolation (Janssen), 3 refits, banded Cholesky, active-set magnitude constraint, ≤ +6 dB over the clip level |
-| Render | `enhance/render.ts` | declip → DC → HPF → hum notches → √Hann STFT de-noise → RBJ EQ → compressor → stereo → dry/wet → loudness gain → look-ahead limiter → true-peak trim |
+| De-esser | `enhance/deess.ts` | band = RBJ band-pass (Q 1, 4–10 kHz, default 6.5 kHz), rest = x − band (exact at 0 dB); detector = band power / full power, zero-phase 2.5 ms, stereo-linked, gated at −60 dBFS; reduction = min(max, excess over threshold), attack 1 ms (applied backwards: free look-ahead offline), release 60 ms; only the band is turned down |
+| Lossy-clip check | `enhance/declip.ts` (`detectLossyClipping`) | report only: a pile-up in the |x| histogram at 0.6–1.1 of the near-peak level (prominence ≥ 1.3 over [0.75 L, 0.88 L], that region below [0.45 L, 0.6 L] so a sine's arcsine shape is rejected, ≥ 0.2 % of samples within ±4 % of L); samples at an exact plateau's level are left out, so both clipping findings can stand |
+| Render | `enhance/render.ts` | declip → DC → HPF → hum notches → √Hann STFT de-noise → RBJ EQ → de-esser → compressor → stereo → dry/wet → loudness gain → look-ahead limiter → true-peak trim |
 | History | `enhance/history.ts` | undo/redo of settings (the source is never in it) |
 | Worker | `apps/web/src/audio/enhance.worker.ts` + `enhance-client.ts` | holds the original and its analysis; a re-render sends settings only |
 | Capture | `audio/mic-recorder.ts` | MediaRecorder, voice processing off, analyser meter, keeps a take on interruption; no live monitoring |
@@ -150,10 +152,24 @@ in both plans (a fault fix), because every filter after it would smear the plate
 up to 6 dB above the old clip level; the output stage, or the ceiling trim in `pre-separation`, takes
 them back under the ceiling.
 
-Honest limits: clips longer than 4 ms are left as recorded, and clipping that went through a lossy
-codec afterwards (MP3/AAC ringing) has no exact plateau, so it is not detected; the rebuilt peak is an
-estimate consistent with its surroundings, not the original. Sibilance gets a static cut, not a
-dynamic de-esser; the de-noiser learns only stationary noise and only when there are quiet passages;
+De-esser [M, 2026-12-07]: on a vowel take with 60 ms bursts of 7 kHz noise, each burst's band drops
+by min(max, excess) within 2 dB (unit) and 4.2 dB per burst in the saved WAV (browser, both engines),
+while between bursts the output equals the input to −132.2 dB; the 300 Hz harmonic moves < 0.1 dB.
+The finding uses a stricter threshold than the treatment (band within −3 dB of the whole for 1–30 % of
+the active time) because masters are bright by design: at −8 dB, 7 of the owner's 8 songs were flagged;
+at −3 dB one is (1.55 %), the rest read 0–0.73 %. The planner uses threshold −6 dB, max 6–8 dB, master
+plan only (never before separation). The finding costs 0.24 s per stereo minute (Node, one core).
+
+Lossy-smeared clipping [M, 2026-12-07]: with a 16 kHz brick wall as the codec stand-in, and with real
+libmp3lame 128/320 k and AAC 128 k encodes, it finds ×2 and ×3 overdrive on all three and ×1.5 only at
+MP3 320 k; no false positive on clean, limited (×3, ×6) or sine (100 Hz, 20 Hz) material, nor on 7 of
+the owner's 8 songs (the 8th, prominence 2.30, is unverified). 0.4–1.0 s per song. In the browser the
+decoder clamps MP3 overshoot at full scale, so a smeared file usually shows BOTH findings (E2E).
+
+Honest limits: clips longer than 4 ms are left as recorded, and clipping smeared by a lossy codec is
+only reported (heuristic), never rebuilt — the codec discarded what the repair would need; the rebuilt
+peak of an exact clip is an estimate consistent with its surroundings, not the original. The de-esser
+is band-split, not a split-band compressor with frequency tracking; the de-noiser learns only stationary noise and only when there are quiet passages;
 tonal findings are heuristics against a pink reference and are labelled "estimate". Non-WAV input is
 decoded at 44.1 kHz (Web Audio hides a compressed file's native rate); WAV keeps its own rate. Export
 is WAV only (no licensed MP3 encoder ships). This is an assistive starting point, not a mastering

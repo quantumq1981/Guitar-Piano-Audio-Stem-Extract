@@ -31,6 +31,14 @@ export function peaking(freq: number, q: number, gainDb: number, sampleRate: num
   return normalise(1 + alpha * A, -2 * cw, 1 - alpha * A, 1 + alpha / A, -2 * cw, 1 - alpha / A);
 }
 
+/** RBJ band-pass, constant 0 dB peak gain. With the same f and Q, `bandpass + notch = 1` exactly. */
+export function bandpass(freq: number, q: number, sampleRate: number): Biquad {
+  const w = (2 * Math.PI * clampFreq(freq, sampleRate)) / sampleRate;
+  const cw = Math.cos(w);
+  const alpha = Math.sin(w) / (2 * q);
+  return normalise(alpha, 0, -alpha, 1 + alpha, -2 * cw, 1 - alpha);
+}
+
 export function notch(freq: number, q: number, sampleRate: number): Biquad {
   const w = (2 * Math.PI * clampFreq(freq, sampleRate)) / sampleRate;
   const cw = Math.cos(w);

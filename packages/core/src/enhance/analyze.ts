@@ -18,7 +18,8 @@ import { FFT } from '../dsp/fft.ts';
 import { LoudnessMeter, percentile } from '../dsp/loudness.ts';
 import { TruePeakMeter, toDb } from '../dsp/true-peak.ts';
 import { applyCascade, highpass, notch } from './biquad.ts';
-import { DECLIP_BOUNDS_MS, findClipRuns } from './declip.ts';
+import { DECLIP_BOUNDS_MS, detectLossyClipping, findClipRuns } from './declip.ts';
+import { DEESS_DEFAULTS, SIBILANT_SHARE, sibilantShare } from './deess.ts';
 import type { Biquad } from '../dsp/loudness.ts';
 import type { AnalysisReport, Finding, HumEstimate, Measurement, NoiseProfile, Recording, TonalProfile } from './types.ts';
 
@@ -343,7 +344,7 @@ export function analyzeRecording(rec: Recording): AnalysisReport {
       ...base, silent: true, truePeakDb: toDb(samplePeak), integratedLufs: null, loudnessRangeLu: null, plrDb: null,
       noiseFloorDb: null, signalLevelDb: null, noiseFloorReliable: false,
       tonal: { rumble: null, low: null, lowMid: null, mud: null, harsh: null, sibilance: null, air: null },
-      hum: null, stereoCorrelation: null, channelBalanceDb: null, noiseProfile: null, findings,
+      sibilantShare: 0, lossyClip: null, hum: null, stereoCorrelation: null, channelBalanceDb: null, noiseProfile: null, findings,
     };
   }
 
@@ -361,6 +362,18 @@ export function analyzeRecording(rec: Recording): AnalysisReport {
       id: 'too-short', severity: 'minor', basis: 'measured', treatable: false,
       title: 'Very short recording', detail: 'Under one second: loudness, noise and tonal figures rest on very little audio.',
       measurements: [m('Length', durationSec, 's')],
+    });
+  }
+
+  // Independent of exact clipping: the detector ignores exact plateaus, so both findings can stand
+  // (a decoder that clamps the codec's overshoot leaves exact plateaus over smeared ones).
+  const lossyClip = detectLossyClipping(rec.channels);
+  if (lossyClip) {
+    findings.push({
+      id: 'clipping-encoded', severity: lossyClip.prominence > 3 ? 'major' : 'minor', basis: 'heuristic', treatable: false,
+      title: 'Clipping, probably before compression',
+      detail: 'Too many samples pile up just below one level, the trace clipping leaves after an MP3 or AAC encode smooths its flat tops. Those peaks cannot be rebuilt here, because the encoder no longer left them flat. If you have the original (WAV) or a less clipped version, use that.',
+      measurements: [m('Pile-up level', Math.round(toDb(lossyClip.levelRatio) * 10) / 10, 'dB re peak'), m('Pile-up strength', Math.round(lossyClip.prominence * 100) / 100, '×'), m('Samples in it', Math.round(lossyClip.share * 1000) / 10, '%')],
     });
   }
 
@@ -516,9 +529,20 @@ export function analyzeRecording(rec: Recording): AnalysisReport {
     }
   }
 
+  // Dynamic sibilance: the de-esser's own detector, so the finding and the treatment read one thing.
+  const sibilant = sibilantShare(rec.channels, sampleRate, DEESS_DEFAULTS.freqHz, SIBILANT_SHARE.thresholdDb);
+  if (sibilant >= SIBILANT_SHARE.min && sibilant <= SIBILANT_SHARE.max && !findings.some((f) => f.id === 'sibilance')) {
+    findings.push({
+      id: 'sibilance', severity: sibilant > 0.05 ? 'minor' : 'info', basis: 'measured', treatable: true,
+      title: 'Sharp "s" sounds',
+      detail: 'Short bursts where the 5–9 kHz band dominates ("s", "t", "sh", hi-hat ticks). A de-esser turns that band down only during them.',
+      measurements: [m('Time with sharp "s"', Math.round(sibilant * 1000) / 10, '%')],
+    });
+  }
+
   return {
-    ...base, silent: false, truePeakDb, integratedLufs: loud.integratedLufs, loudnessRangeLu: loud.rangeLu, plrDb,
-    noiseFloorDb, signalLevelDb, noiseFloorReliable, tonal, hum, stereoCorrelation, channelBalanceDb, noiseProfile, findings,
+    ...base, silent: false, sibilantShare: sibilant, truePeakDb, integratedLufs: loud.integratedLufs, loudnessRangeLu: loud.rangeLu, plrDb,
+    noiseFloorDb, signalLevelDb, noiseFloorReliable, tonal, lossyClip, hum, stereoCorrelation, channelBalanceDb, noiseProfile, findings,
   };
 }
 
@@ -560,7 +584,7 @@ function pushTonalFindings(findings: Finding[], t: TonalProfile, noisy: boolean)
   if (t.sibilance !== null && t.sibilance > TONAL_THRESHOLDS.sibilance) {
     findings.push({
       id: 'sibilance', severity: 'minor', basis: 'heuristic', treatable: true,
-      title: 'Bright / sibilant top', detail: `Strong 5–9 kHz energy ("s" sounds, cymbals, string noise). The fix here is a static EQ cut, not a dynamic de-esser. ${ref}`,
+      title: 'Bright / sibilant top', detail: `Strong 5–9 kHz energy ("s" sounds, cymbals, string noise). A de-esser turns that band down only while it dominates, so the rest of the sound keeps its top. ${ref}`,
       measurements: [m('5–9 kHz vs reference', t.sibilance, 'dB/oct')],
     });
   }

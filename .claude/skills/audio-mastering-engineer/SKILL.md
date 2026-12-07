@@ -75,6 +75,6 @@ ACX one needs an RMS + noise-floor check the engine does not have yet — do not
 
 ## Honest-limit copy
 
-Say what is not done: clips > 4 ms and codec-smeared clipping are not repaired, no dynamic de-esser (fixed EQ cut only), steady noise only,
+Say what is not done: clips > 4 ms are not repaired and codec-smeared clipping is only reported (heuristic), the de-esser is one fixed band (4–10 kHz, no tracking), steady noise only,
 no MP3 (no licensed encoder), compressed formats decoded at 44.1 kHz. Tag every figure [M]/[V]/[E].
 For restoration algorithms see `dsp-restoration-algorithms`.

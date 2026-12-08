@@ -8,6 +8,7 @@ import { BUSY_FLOW_PHASES, PRIMARY_SEPARATION_MODEL, SCOPE_OUTPUTS, decideRoute,
 import { ServerClient } from './api/server-client.ts';
 import { decodeForModel, probeDuration } from './audio/decode.ts';
 import { StemPlayer } from './audio/stem-player.ts';
+import { documentWhenVisible, settleStoredRun } from './platform/stored-scan.ts';
 import { DiskRunStopped, runOnDisk, type DiskRunHandle } from './inference/disk-run-client.ts';
 import { LocalAbortError, runLocal } from './inference/local-client.ts';
 import { clearCrashFlag } from './platform/crash-flag.ts';
@@ -84,24 +85,33 @@ export function useSeparation() {
   const [scanning, setScanning] = useState(true);
 
   // What the last on-device run left (finished stems, or a stopped run to resume). A stopping worker releases its
-  // file locks shortly after terminate(), so a 'busy' scan is retried.
+  // file locks some time after terminate() — on iOS perhaps not until the page is shown again — so a 'busy' scan is
+  // retried, never while hidden, and never read as "nothing stored" (platform/stored-scan.ts).
+  const scanGen = useRef(0);
   const refreshStored = useCallback(async () => {
+    const gen = ++scanGen.current;
     setScanning(true);
     try {
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const result = await scanDeviceRun().catch(() => null);
-        if (result?.state !== 'busy') {
-          setStored(result);
-          return result;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-      setStored(null);
-      return null;
+      return await settleStoredRun({
+        scan: scanDeviceRun,
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        whenVisible: documentWhenVisible,
+        isCurrent: () => gen === scanGen.current,
+        onResult: setStored,
+      });
     } finally {
-      setScanning(false);
+      if (gen === scanGen.current) setScanning(false);
     }
   }, []);
+
+  // Coming back to the page re-checks a run whose files were still locked when it was hidden.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && stored?.state === 'busy' && !scanning) void refreshStored();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [stored, scanning, refreshStored]);
 
   useEffect(() => {
     void gatherCapabilities().then(setCaps);
@@ -342,6 +352,7 @@ export function useSeparation() {
     stored,
     scanning,
     resumeStored,
+    checkStored: refreshStored,
     pauseDisk,
     diskActive,
     diskOutputs,

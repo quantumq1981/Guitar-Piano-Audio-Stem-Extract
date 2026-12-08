@@ -1,9 +1,10 @@
 import { pauseMessage } from '@stemsplit/core';
 import type { StoredDeviceRun } from '../platform/disk-store.ts';
+import { StillSaving } from './StillSaving.tsx';
 import { Icon, PartBar, TopBar, mb } from './ui.tsx';
 
 /** A stored on-device run that stopped before the end: Resume, or delete and start over. */
-export function PausedRun({ stored, checking, reason, busy, onResume, onDelete, onBack }: {
+export function PausedRun({ stored, checking, reason, busy, onResume, onDelete, onBack, onCheckAgain }: {
   stored: StoredDeviceRun | null;
   /** The stored-run scan is still in flight. */
   checking: boolean;
@@ -13,7 +14,17 @@ export function PausedRun({ stored, checking, reason, busy, onResume, onDelete, 
   onResume: () => void;
   onDelete: () => void;
   onBack: () => void;
+  /** Re-scans storage (the run's files were still locked). */
+  onCheckAgain: () => void;
 }) {
+  if (stored?.state === 'busy') {
+    return (
+      <div className="screen">
+        <TopBar onBack={onBack} title="Paused" />
+        <StillSaving checking={checking} onCheckAgain={onCheckAgain} />
+      </div>
+    );
+  }
   if (stored?.state !== 'stopped') {
     return (
       <div className="screen">

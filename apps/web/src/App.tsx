@@ -58,7 +58,9 @@ export function App() {
     <main className={screen === 'enhance' ? 'app app--wide' : 'app'}>
       {screen === 'home' && (
         <Home
-          stored={s.stored?.state === 'busy' ? null : s.stored}
+          stored={s.stored}
+          checking={s.scanning}
+          onCheckStored={() => void s.checkStored()}
           onFile={(f) => {
             setNav('auto');
             void s.chooseFile(f);
@@ -120,7 +122,8 @@ export function App() {
 
       {screen === 'paused' && (
         <PausedRun
-          stored={s.stored?.state === 'busy' ? null : s.stored}
+          stored={s.stored}
+          onCheckAgain={() => void s.checkStored()}
           checking={s.scanning}
           reason={p.kind === 'paused' ? p.reason : null}
           busy={busy}
@@ -139,7 +142,8 @@ export function App() {
 
       {screen === 'stems' && (
         <StoredStems
-          stored={s.stored?.state === 'busy' ? null : s.stored}
+          stored={s.stored}
+          onCheckAgain={() => void s.checkStored()}
           checking={s.scanning}
           clipped={p.kind === 'disk-done' ? p.clipped : []}
           busy={busy}

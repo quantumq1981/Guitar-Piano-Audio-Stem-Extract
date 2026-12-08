@@ -15,6 +15,7 @@ import { wavFileSource } from '../platform/wav-source.ts';
 import { BeatControls } from './BeatControls.tsx';
 import { MixPresets } from './MixPresets.tsx';
 import { PracticeControls } from './PracticeControls.tsx';
+import { StillSaving } from './StillSaving.tsx';
 import { SyncedTransport } from './SyncedTransport.tsx';
 import { Icon, Notice, STEM_COLORS, TopBar, Waveform, mb } from './ui.tsx';
 
@@ -31,7 +32,7 @@ const base = (name: string) => name.replace(/\.[^.]+$/, '');
  * — no shared memory, no AudioWorklet, or a device that will not run audio at the stems' sample rate — it falls
  * back to the original one-stem-at-a-time `<audio>` path and says why.
  */
-export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack }: {
+export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack, onCheckAgain }: {
   stored: StoredDeviceRun | null;
   /** The stored-run scan is still in flight. */
   checking: boolean;
@@ -39,6 +40,8 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
   busy: boolean;
   onDelete: () => void;
   onBack: () => void;
+  /** Re-scans storage (the run's files were still locked). */
+  onCheckAgain: () => void;
 }) {
   const complete = stored?.state === 'complete' ? stored : null;
   const urls = useMemo(() => (complete ? complete.stems.map((s) => ({ ...s, url: URL.createObjectURL(s.file) })) : []), [complete]);
@@ -116,7 +119,11 @@ export function StoredStems({ stored, checking, clipped, busy, onDelete, onBack 
     return (
       <div className="screen">
         <TopBar onBack={onBack} title="Your stems" />
-        <p className="muted">{checking ? 'Checking what was saved…' : 'These stems are no longer on this device.'}</p>
+        {stored?.state === 'busy' ? (
+          <StillSaving checking={checking} onCheckAgain={onCheckAgain} />
+        ) : (
+          <p className="muted">{checking ? 'Checking what was saved…' : 'These stems are no longer on this device.'}</p>
+        )}
       </div>
     );
   }

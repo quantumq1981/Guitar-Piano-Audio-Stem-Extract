@@ -124,7 +124,29 @@ measurements that exist in this repo; keep them true when the code moves (they a
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
-## Status (2026-12-07, latest) — listen while it works (progressive playback)
+## Status (2026-12-08, latest) — a paused run must never vanish (owner's device report)
+
+Owner, physical iPhone, live build: listening while it worked was fine; leaving the page paused the run as designed,
+then "it timed out, and the whole session was lost". Cause, in code: after a stop `refreshStored` scanned OPFS while
+the page could still be hidden, and turned a scan that THREW into `null`, and 10 `busy` scans (any non-NotFound
+error; `getFile()` does NOT fail on a held lock, measured) into `null` too — so the paused screen said "It paused
+before anything was saved", Home listed nothing, and starting again deletes the run. The exact iOS error was not
+captured; any transient storage error around the hidden page produces this.
+
+- `platform/stored-scan.ts` `settleStoredRun`: `busy` is never turned into "nothing stored"; a throwing scan counts
+  as `busy`; no scans while hidden (`documentWhenVisible`); 10 × 500 ms then 2 s up to ~2 min of a VISIBLE page,
+  after which it stays `busy`; a generation token drops superseded scans. Coming back to the page re-scans a busy run.
+- `disk-store.ts` `runDirectory`: only NotFound/TypeMismatch (and a `getDirectory()` that rejects, i.e. Private
+  Browsing) mean "nothing stored"; other errors are thrown → `busy`.
+- Screens: `components/StillSaving.tsx` ("still finishing saving… Nothing is lost" + Check again) on Paused and
+  Stems; Home gets a "A paused song · Check again" row instead of nothing.
+- E2E `scripts/e2e/stored-scan.mjs` (seeded run; OPFS calls fail with an injected UnknownError for 8 s; a page
+  emulated hidden): ALL PASS Chromium + WebKit; on the code before the fix 4 FAIL, incl. "the song is back once
+  storage answers" — the old code never recovered it. Tests `stored-scan.test.ts` (6). 651 tests.
+- Still open: the in-session "paused → still saving" screen is not driven by an E2E (needs a real run); a physical
+  iPhone re-test of leave/return during a run.
+
+## Status (2026-12-07) — listen while it works (progressive playback)
 
 The Working screen of an on-device (disk-path) run offers **Listen while it works** once ≥ 10 s of every stem is on
 disk (`canListen`): transport, quick mixes, and a status line — "Plays to the end without stopping", "Catches up with

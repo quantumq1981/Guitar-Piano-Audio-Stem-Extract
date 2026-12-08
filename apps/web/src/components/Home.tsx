@@ -4,8 +4,12 @@ import { Icon, Notice, mb } from './ui.tsx';
 const ACCEPT = 'audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg';
 
 /** Start screen: pick a song, and see what is saved on this device. */
-export function Home({ stored, onFile, onOpenStored, onResume, onDelete, onDiagnostics, onEnhance, error, deviceWord, localOnly }: {
+export function Home({ stored, checking, onFile, onOpenStored, onResume, onDelete, onCheckStored, onDiagnostics, onEnhance, error, deviceWord, localOnly }: {
   stored: StoredDeviceRun | null;
+  /** The stored-run scan is in flight. */
+  checking: boolean;
+  /** Re-scans storage (a stopped run's files were still locked). */
+  onCheckStored: () => void;
   onFile: (file: File | null) => void;
   onOpenStored: () => void;
   onResume: () => void;
@@ -86,6 +90,20 @@ export function Home({ stored, onFile, onOpenStored, onResume, onDelete, onDiagn
               </button>
               <button type="button" className="button button--text" onClick={onResume}>
                 Resume
+              </button>
+            </div>
+          )}
+          {stored.state === 'busy' && (
+            <div className="row-card">
+              <span className="row-card__icon" aria-hidden="true">
+                <Icon name="pause" />
+              </span>
+              <span className="row-card__text">
+                <span className="row-card__title">A paused song</span>
+                <span className="row-card__meta">Still finishing saving where it stopped…</span>
+              </span>
+              <button type="button" className="button button--text" disabled={checking} onClick={onCheckStored}>
+                Check again
               </button>
             </div>
           )}

@@ -43,12 +43,24 @@ async function fileIn(dir: FileSystemDirectoryHandle, name: string): Promise<Fil
   }
 }
 
+/**
+ * The run's directory; null when nothing is stored or storage is unavailable here (Private Browsing rejects
+ * `getDirectory()` for good). Any OTHER error opening the directory is thrown: "could not look" must not read as
+ * "nothing stored", or a paused run disappears from every screen (platform/stored-scan.ts counts it as busy).
+ */
 async function runDirectory(): Promise<FileSystemDirectoryHandle | null> {
   if (typeof navigator.storage?.getDirectory !== 'function') return null;
+  let root: FileSystemDirectoryHandle;
   try {
-    return await (await navigator.storage.getDirectory()).getDirectoryHandle(DEVICE_RUN_DIRECTORY);
+    root = await navigator.storage.getDirectory();
   } catch {
-    return null; // nothing stored, or storage blocked (Private Browsing)
+    return null; // storage blocked (Private Browsing)
+  }
+  try {
+    return await root.getDirectoryHandle(DEVICE_RUN_DIRECTORY);
+  } catch (err) {
+    if (err instanceof DOMException && (err.name === 'NotFoundError' || err.name === 'TypeMismatchError')) return null;
+    throw err;
   }
 }
 

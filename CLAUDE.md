@@ -128,6 +128,20 @@ measurements that exist in this repo; keep them true when the code moves (they a
   fires first); E2E kills use CDP `Page.crash`.
 - The MP3s in the repo root are the owner's test material; never commit derived stems (`out/` is gitignored).
 
+## Status (2026-12-25) — hum detector rebuilt; the cleanup engine is also used by Tab Translator Pro
+
+- **`enhance/hum.ts` `detectHum(mono, sampleRate)`** replaces the short-frame test in `analyze.ts`. The old one called 74 of 80
+  clean GuitarSet acoustic-guitar takes "50 Hz hum" (the guitar's body modes at ~100/200 Hz) and the plan notched them. Now: narrow
+  (0.25–0.5 Hz bins), exact (±0.3 %), steady (20th percentile over time + a 0.25 s sag check, so an 808 tuned to 60 Hz isn't hum).
+  0/80 false findings, buzz found in 80/80 down to −40 dB. Severity goes by `levelDb` against p95, not by how sharp the line is;
+  under `HUM.audibleDb` (−50) `report.hum` is null. `HumEstimate` gained `levelDb`. Numbers: `docs/ARCHITECTURE.md` §2.6.
+  Test signals must not be perfectly periodic: a pattern repeating every 1.6 s IS a comb with lines on 50 and 60 Hz.
+- **`denoiseChannel` works in place** (one window of state instead of two float64 copies): bit-identical, `denoise-in-place.test.ts`. `sibilantShare` reads
+  20 s blocks (280 → 30 MB for a 4-minute song). Don't bring whole-take working arrays back: phones run this.
+- **Tab Translator Pro vendors this engine** (its `scripts/vendor_enhance.mjs` copies `enhance/{analyze,biquad,declip,deess,hum,plan,
+  render}.ts` + `dsp/{fft,loudness,true-peak}.ts`, types stripped, pinned by commit + SHA-256). These files must keep importing only
+  each other at run time; a change here reaches that app only when the script is run again there.
+
 ## Status (2026-12-08, latest) — a paused run must never vanish (owner's device report)
 
 Owner, physical iPhone, live build: listening while it worked was fine; leaving the page paused the run as designed,

@@ -109,6 +109,10 @@ export function eqSections(bands: EnhanceSettings['eq']['bands'], sampleRate: nu
  * max(floor, √(1 − 2·N/P)), smoothed across 3 bins and with a slow release over
  * time (fast to open, ~35 ms to close), which keeps "musical noise" down. The floor
  * is the reduction limit: noise is lowered by at most `reductionDb`, never removed.
+ *
+ * Truly in place: a sample is written once every frame that covers it has been added, which
+ * is also after the last frame that reads it, so the overlap-add keeps one window (16 KB)
+ * instead of two float64 copies of the channel (170 MB for a 4-minute song: too much for a phone).
  */
 export function denoiseChannel(x: Float32Array, profile: NoiseProfile, reductionDb: number): void {
   const N = profile.fftSize;
@@ -116,9 +120,8 @@ export function denoiseChannel(x: Float32Array, profile: NoiseProfile, reduction
   const bins = N / 2 + 1;
   const n = x.length;
   const L = n + 2 * N;
-  const padded = new Float64Array(L);
-  for (let i = 0; i < n; i++) padded[N + i] = x[i]!;
-  const out = new Float64Array(L);
+  /** Sum of the frames over [s, s + N); positions are offset by N (one window of silence on each side). */
+  const overlap = new Float64Array(N);
   const fft = new FFT(N);
   const win = sqrtHann(N);
   const re = new Float64Array(N);
@@ -131,7 +134,7 @@ export function denoiseChannel(x: Float32Array, profile: NoiseProfile, reduction
   const release = 0.5;
   for (let s = 0; s + N <= L; s += hop) {
     for (let i = 0; i < N; i++) {
-      re[i] = padded[s + i]! * win[i]!;
+      re[i] = (x[s + i - N] ?? 0) * win[i]!;
       im[i] = 0;
     }
     fft.forward(re, im);
@@ -158,10 +161,16 @@ export function denoiseChannel(x: Float32Array, profile: NoiseProfile, reduction
       }
     }
     fft.inverse(re, im);
-    for (let i = 0; i < N; i++) out[s + i]! += re[i]! * win[i]!;
+    for (let i = 0; i < N; i++) overlap[i]! += re[i]! * win[i]!;
+    // √Hann × √Hann = Hann; periodic Hann at hop N/4 sums to exactly 2.
+    // Only the first hop is final; the window of silence past the end means the last frame's rest is never needed.
+    for (let i = 0; i < hop; i++) {
+      const at = s + i - N;
+      if (at >= 0 && at < n) x[at] = overlap[i]! / 2;
+    }
+    overlap.copyWithin(0, hop);
+    overlap.fill(0, N - hop);
   }
-  // √Hann × √Hann = Hann; periodic Hann at hop N/4 sums to exactly 2.
-  for (let i = 0; i < n; i++) x[i] = out[N + i]! / 2;
 }
 
 /** Feed-forward compressor, stereo-linked. Returns the largest gain reduction, dB (≥ 0). */

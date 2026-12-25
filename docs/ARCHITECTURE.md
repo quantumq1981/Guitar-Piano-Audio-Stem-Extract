@@ -125,7 +125,8 @@ none is needed: one stereo minute at 44.1 kHz analyses in 1.2 s and renders (hum
 
 | Layer | Where | What |
 |---|---|---|
-| Analysis | `packages/core/src/enhance/analyze.ts` | peaks + 4× true peak, BS.1770 loudness/LRA, DC, clip plateaus, hum lines (persistence ≥ 70 % of frames), noise floor of the DC/hum-cleaned mix (p10 of 50 ms RMS, only when the quiet frames are steady), tonal balance per octave vs a pink reference, L/R correlation and balance |
+| Analysis | `packages/core/src/enhance/analyze.ts` | peaks + 4× true peak, BS.1770 loudness/LRA, DC, clip plateaus, hum (`enhance/hum.ts`, below), noise floor of the DC/hum-cleaned mix (p10 of 50 ms RMS, only when the quiet frames are steady), tonal balance per octave vs a pink reference, L/R correlation and balance |
+| Hum | `enhance/hum.ts` (`detectHum`) | mono decimated to ~4 kHz, 2–4 s windows (0.25–0.5 Hz bins), 20th percentile over time per bin; a line within ±0.3 % of k × 50/60 Hz (k ≤ 8) standing ≥ 10 dB over the ±2–8 Hz around it, present in ≥ 70 % of windows, sagging < 10 dB in its quietest fifth of 0.25 s blocks. The finding goes by LEVEL against the loud passages (p95): ≥ −50 dB minor, ≥ −25 dB major, quieter = not reported and not notched |
 | Plan | `enhance/plan.ts` | measured findings → bounded settings + one sentence per stage; `ENHANCE_BOUNDS` is also the UI's slider range |
 | Declip | `enhance/declip.ts` | clip runs per polarity (`findClipRuns`, shared with the analyser); runs ≤ `maxRunMs` (0.5–4, default 2) rebuilt by least-squares AR(64) interpolation (Janssen), 3 refits, banded Cholesky, active-set magnitude constraint, ≤ +6 dB over the clip level |
 | De-esser | `enhance/deess.ts` | band = RBJ band-pass (Q 1, 4–10 kHz, default 6.5 kHz), rest = x − band (exact at 0 dB); detector = band power / full power, zero-phase 2.5 ms, stereo-linked, gated at −60 dBFS; reduction = min(max, excess over threshold), attack 1 ms (applied backwards: free look-ahead offline), release 60 ms; only the band is turned down |
@@ -142,6 +143,18 @@ is a floored gain, ≤ 12 dB (planner ≤ 10); HPF ≤ 90 Hz; ratio ≤ 3:1; out
 more than 4 dB of limiting — loudness is given up instead. The true-peak ceiling (default −1 dBTP) is
 enforced on every render, even with the output stage off. Every stage is zero-latency offline, so the
 render is sample-aligned with the source (dry/wet and A/B are exact; tests assert same length).
+
+Hum detection [M, 2026-12-25]: the first detector (0.19 s frames, anything 10 dB up within ±8 Hz of the line) called
+**74 of 80 clean GuitarSet microphone takes** "50 Hz hum": it was hearing the guitar's own body modes near 100 and 200 Hz,
+and Auto Enhance notched them. The narrow-line detector reports none of those 80 (nor of 12 commercial / vocal recordings),
+while it does see the studio's real 60.00 Hz line, 53–60 dB under the playing. Buzz (60 or 50 Hz + 7 harmonics) mixed into the
+same takes: found in 80/80 down to −40 dB; in dense commercial mixes 12/12 at −20 dB, 9/12 at −30 dB (the bass covers it).
+Those numbers: 20 takes tuned on, 60 read once. In 2 of 19 rendered Slakh songs it reports a faint line 29–35 dB
+down: samples sequenced at an exact tempo repeat exactly, which makes real lines at multiples of the repeat rate.
+
+The de-noiser runs in place (one 2048-sample window of state) with output bit-identical to the first version, which held two
+float64 copies of the channel (170 MB for a 4-minute song); it is also ~20 % faster. The sibilance finding reads the take in 20 s blocks
+(the same share, to the sample): at once, its detector held 280 MB for that song.
 
 Declipping [M, 2026-12-07]: error over the clipped samples falls 15.2–16.9 dB on coloured noise clipped
 at 0.5–0.7 of its peak and 41.7 dB on a three-tone take clipped at 0.55 (browser, saved WAV, both

@@ -1,6 +1,7 @@
 export * from './types.ts';
 export * from './biquad.ts';
 export * from './analyze.ts';
+export * from './hum.ts';
 export * from './declip.ts';
 export * from './deess.ts';
 export * from './plan.ts';

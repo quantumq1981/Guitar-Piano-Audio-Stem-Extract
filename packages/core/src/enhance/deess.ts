@@ -40,9 +40,10 @@ export interface DeessParams {
  * The detector alone: per sample, how far (dB, ≥ 0) the band's power stands above
  * `thresholdDb` relative to the full-band power, 0 where it does not or the signal is
  * under −60 dBFS. Shared by the renderer and the analyser, so the finding and the
- * treatment read the same thing. `bands` are the band-passed channels.
+ * treatment read the same thing. `bands` are the band-passed channels. `active` counts the samples over −60 dBFS in
+ * [from, to) (default: all of them).
  */
-export function sibilantExcess(channels: readonly Float32Array[], bands: readonly Float32Array[], sampleRate: number, thresholdDb: number): { excess: Float32Array; active: number } {
+export function sibilantExcess(channels: readonly Float32Array[], bands: readonly Float32Array[], sampleRate: number, thresholdDb: number, from = 0, to = Number.POSITIVE_INFINITY): { excess: Float32Array; active: number } {
   const n = channels[0]?.length ?? 0;
   const pb = new Float64Array(n);
   const pf = new Float64Array(n);
@@ -66,7 +67,7 @@ export function sibilantExcess(channels: readonly Float32Array[], bands: readonl
   let active = 0;
   for (let i = 0; i < n; i++) {
     if (!(pf[i]! / channels.length > MIN_POWER) || !(pb[i]! > 0)) continue;
-    active++;
+    if (i >= from && i < to) active++;
     if (pb[i]! > pf[i]! * thr) excess[i] = 10 * Math.log10(pb[i]! / pf[i]!) - thresholdDb;
   }
   return { excess, active };
@@ -106,12 +107,30 @@ export function deess(channels: readonly Float32Array[], sampleRate: number, p: 
   return maxRed;
 }
 
-/** Share of the active time (signal over −60 dBFS) that the default de-esser would act on, 0–1. */
+/** `sibilantShare` works through the take in blocks of this length, … */
+const SHARE_BLOCK_SEC = 20;
+/** … each with this much of its surroundings, 100 times the detector's 2.5 ms memory. */
+const SHARE_MARGIN_SEC = 0.25;
+
+/**
+ * Share of the active time (signal over −60 dBFS) that the default de-esser would act on, 0–1. In blocks: the detector
+ * holds 28 bytes per stereo sample, 280 MB for a 4-minute song at once, which a phone does not have to spare for one finding.
+ */
 export function sibilantShare(channels: readonly Float32Array[], sampleRate: number, freqHz: number, thresholdDb: number): number {
-  if ((channels[0]?.length ?? 0) === 0 || freqHz >= sampleRate * 0.45) return 0;
-  const { excess, active } = sibilantExcess(channels, bandOf(channels, freqHz, sampleRate), sampleRate, thresholdDb);
-  if (active === 0) return 0;
+  const n = channels[0]?.length ?? 0;
+  if (n === 0 || freqHz >= sampleRate * 0.45) return 0;
+  const block = Math.round(SHARE_BLOCK_SEC * sampleRate);
+  const margin = Math.round(SHARE_MARGIN_SEC * sampleRate);
   let on = 0;
-  for (const v of excess) if (v > 0) on++;
-  return on / active;
+  let active = 0;
+  for (let start = 0; start < n; start += block) {
+    const lo = Math.max(0, start - margin);
+    const part = channels.map((c) => c.subarray(lo, Math.min(n, start + block + margin)));
+    const from = start - lo;
+    const to = Math.min(n, start + block) - lo;
+    const r = sibilantExcess(part, bandOf(part, freqHz, sampleRate), sampleRate, thresholdDb, from, to);
+    active += r.active;
+    for (let i = from; i < to; i++) if (r.excess[i]! > 0) on++;
+  }
+  return active === 0 ? 0 : on / active;
 }

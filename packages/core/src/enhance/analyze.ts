@@ -19,6 +19,7 @@ import { LoudnessMeter, percentile } from '../dsp/loudness.ts';
 import { TruePeakMeter, toDb } from '../dsp/true-peak.ts';
 import { applyCascade, highpass, notch } from './biquad.ts';
 import { DECLIP_BOUNDS_MS, detectLossyClipping, findClipRuns } from './declip.ts';
+import { HUM, detectHum } from './hum.ts';
 import { DEESS_DEFAULTS, SIBILANT_SHARE, sibilantShare } from './deess.ts';
 import type { Biquad } from '../dsp/loudness.ts';
 import type { AnalysisReport, Finding, HumEstimate, Measurement, NoiseProfile, Recording, TonalProfile } from './types.ts';
@@ -71,7 +72,7 @@ export function validateRecording(rec: Recording): void {
 
 /** The renderer's hum notch design (Q 30, below 0.45 fs), shared so analysis and treatment agree. */
 export function humNotches(hum: HumEstimate, sampleRate: number, q = 30): Biquad[] {
-  const top = Math.min(6, Math.max(2, ...hum.harmonics));
+  const top = Math.min(HUM.maxHarmonic, Math.max(2, ...hum.harmonics));
   const out: Biquad[] = [];
   for (let h = 1; h <= top; h++) if (hum.fundamentalHz * h < sampleRate * 0.45) out.push(notch(hum.fundamentalHz * h, q, sampleRate));
   return out;
@@ -194,47 +195,6 @@ function tonalProfile(sp: Spectra, sampleRate: number, activeFloorDb: number): T
     sibilance: rel(BANDS.sibilance),
     air: rel(BANDS.air),
   };
-}
-
-/** Prominence (dB) of a line at `freq` over the median of its ±25 Hz neighbourhood. */
-function lineProminence(p: Float64Array, binHz: number, freq: number): number {
-  const k = Math.round(freq / binHz);
-  if (k + 1 >= p.length) return 0;
-  const peak = Math.max(p[k - 1] ?? 0, p[k]!, p[k + 1] ?? 0);
-  const reach = Math.max(4, Math.round(25 / binHz));
-  const around: number[] = [];
-  for (let j = k - reach; j <= k + reach; j++) {
-    if (j < 1 || j >= p.length || Math.abs(j - k) <= 2) continue;
-    around.push(p[j]!);
-  }
-  if (around.length === 0) return 0;
-  around.sort((a, b) => a - b);
-  const med = percentile(around, 0.5);
-  if (peak <= 0) return 0;
-  if (med <= 0) return 60;
-  return db10(peak / med);
-}
-
-/**
- * Mains hum: a spectral line at 50 or 60 Hz (or its 2nd harmonic) that stands
- * ≥ 10 dB above its neighbourhood in ≥ 70 % of frames. Persistence is what tells hum
- * from a bass note that happens to sit on 58–62 Hz for a few seconds.
- */
-function detectHum(sp: Spectra): HumEstimate | null {
-  if (sp.frames.length < 4) return null;
-  let best: HumEstimate | null = null;
-  for (const f0 of [50, 60] as const) {
-    const perHarmonic = [1, 2, 3, 4].map((h) => sp.frames.map((p) => lineProminence(p, sp.binHz, f0 * h)));
-    const present = sp.frames.map((_, i) => Math.max(perHarmonic[0]![i]!, perHarmonic[1]![i]!) >= 10);
-    const persistence = present.filter(Boolean).length / sp.frames.length;
-    if (persistence < 0.7) continue;
-    const medians = perHarmonic.map((xs) => percentile([...xs].sort((a, b) => a - b), 0.5));
-    const harmonics = medians.flatMap((v, i) => (v >= 6 ? [i + 1] : []));
-    if (harmonics.length === 0) continue;
-    const prominenceDb = Math.max(...medians);
-    if (best === null || prominenceDb > best.prominenceDb) best = { fundamentalHz: f0, harmonics, prominenceDb: round1(prominenceDb), persistence };
-  }
-  return best;
 }
 
 function noiseProfileOf(mono: Float32Array, sampleRate: number, quietMaxDb: number): NoiseProfile | null {
@@ -438,28 +398,36 @@ export function analyzeRecording(rec: Recording): AnalysisReport {
   // ── hum (on the raw mix: it is a property of the recording) ──
   const mono = monoOf(rec);
   const sp = longSpectra(mono, sampleRate);
-  const hum = detectHum(sp);
-  if (hum) {
-    findings.push({
-      id: 'hum', severity: hum.prominenceDb >= 20 ? 'major' : 'minor', basis: 'measured', treatable: true,
-      title: `Mains hum (${hum.fundamentalHz} Hz)`,
-      detail: `A steady line at ${hum.fundamentalHz} Hz${hum.harmonics.length > 1 ? ' and its harmonics' : ''} runs through ${Math.round(hum.persistence * 100)} % of the recording. Narrow notch filters remove it with little effect on the music.`,
-      measurements: [m('Line above surroundings', hum.prominenceDb, 'dB'), m('Harmonics found', hum.harmonics.length, '')],
-    });
-  }
+  const lines = detectHum(mono, sampleRate);
 
   // ── noise floor ──
   // Measured after the corrections the renderer applies BEFORE its de-noiser (DC, hum notches),
   // so the floor is the broadband noise that is left, and the profile matches what the de-noiser sees.
   const residual = mono.slice();
-  applyCascade([residual], [highpass(5, Math.SQRT1_2, sampleRate), ...(hum ? humNotches(hum, sampleRate) : [])]);
+  applyCascade([residual], [highpass(5, Math.SQRT1_2, sampleRate), ...(lines ? humNotches(lines, sampleRate) : [])]);
   const { dbs } = frameRms(residual, sampleRate);
   let noiseFloorDb: number | null = null, signalLevelDb: number | null = null, noiseFloorReliable = false;
   let noiseProfile: NoiseProfile | null = null;
-  if (dbs.length >= 20) {
-    const sorted = [...dbs].sort((a, b) => a - b);
+  const sorted = [...dbs].sort((a, b) => a - b);
+  if (sorted.length >= 20) signalLevelDb = percentile(sorted, 0.95);
+  // Hum matters by how loud it is against the music, not by how sharp its line is: a clean
+  // studio microphone also carries a 60 Hz line, 60 dB down, that nobody can hear.
+  const humRe = lines && signalLevelDb !== null ? lines.levelDb - signalLevelDb : null;
+  const hum = lines && (humRe === null || humRe >= HUM.audibleDb) ? lines : null;
+  if (hum) {
+    findings.push({
+      id: 'hum', severity: humRe !== null && humRe >= HUM.majorDb ? 'major' : 'minor', basis: 'measured', treatable: true,
+      title: `Mains hum (${hum.fundamentalHz} Hz)`,
+      detail: `A steady line at ${hum.fundamentalHz} Hz${hum.harmonics.length > 1 ? ' and its harmonics' : ''} runs through ${Math.round(hum.persistence * 100)} % of the recording. Narrow notch filters remove it with little effect on the music.`,
+      measurements: [
+        m('Hum level', hum.levelDb, 'dBFS'),
+        ...(humRe === null ? [] : [m('Against the loud passages', humRe, 'dB')]),
+        m('Harmonics found', hum.harmonics.length, ''),
+      ],
+    });
+  }
+  if (signalLevelDb !== null) {
     noiseFloorDb = percentile(sorted, 0.1);
-    signalLevelDb = percentile(sorted, 0.95);
     const spread = percentile(sorted, 0.2) - percentile(sorted, 0.05);
     // A floor is a floor only if the quiet frames are steady and clearly below the
     // signal; continuous music has no quiet passages to measure noise in.

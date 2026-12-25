@@ -85,10 +85,12 @@ export interface HumEstimate {
   readonly fundamentalHz: 50 | 60;
   /** Harmonics (1-based) whose spectral line stood out; 1 = the fundamental. */
   readonly harmonics: readonly number[];
-  /** Median prominence of the strongest line over its neighbourhood, dB. */
+  /** How far the strongest line stands above the ±2–8 Hz around it, dB. */
   readonly prominenceDb: number;
-  /** Fraction of analysed frames in which the line was present. */
+  /** Fraction of analysed windows in which that line stood out. */
   readonly persistence: number;
+  /** RMS level of all the lines found together, dBFS. */
+  readonly levelDb: number;
 }
 
 export interface AnalysisReport {

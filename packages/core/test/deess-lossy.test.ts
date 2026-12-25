@@ -11,6 +11,7 @@ import {
   neutralSettings,
   planTreatment,
 } from '../src/index.ts';
+import { bandOf, sibilantExcess, sibilantShare } from '../src/enhance/deess.ts';
 import { rng } from './helpers.ts';
 
 const SR = 44100;
@@ -118,6 +119,32 @@ describe('de-esser', () => {
   it('clamps hand-edited values', () => {
     const c = clampSettings({ ...neutralSettings(), deess: { enabled: true, freqHz: 50, thresholdDb: 12, maxReductionDb: Number.NaN } });
     expect(c.deess).toEqual({ enabled: true, freqHz: ENHANCE_BOUNDS.deessFreqHz.min, thresholdDb: 0, maxReductionDb: ENHANCE_BOUNDS.deessMaxReductionDb.min });
+  });
+});
+
+describe('the sibilance share in blocks', () => {
+  // The whole take through the detector at once, as before: the oracle.
+  const whole = (chs: Float32Array[]): number => {
+    const { excess, active } = sibilantExcess(chs, bandOf(chs, 6500, SR), SR, -3);
+    return active === 0 ? 0 : excess.reduce((k, v) => k + (v > 0 ? 1 : 0), 0) / active;
+  };
+
+  it.each([1, 19.99, 20, 20.01, 47])('reads the same share as the whole take, %d s', (sec) => {
+    // "s" bursts every 0.4 s: one starts exactly at the block edges (20 and 40 s), where the detector must see what comes next
+    const r = rng(41);
+    const x = Float32Array.from({ length: Math.round(sec * SR) }, (_, i) => {
+      const t = i / SR;
+      if (t % 13 > 11) return 0;
+      const s = t % 0.4 < 0.05 ? 0.3 * (0.7 + 0.6 * r()) * Math.sin(2 * Math.PI * 6500 * t) : 0;
+      return 0.1 * Math.sin(2 * Math.PI * 220 * t) + s;
+    });
+    const share = sibilantShare([x, x], SR, 6500, -3);
+    expect(share).toBeGreaterThan(0.02);
+    expect(share).toBe(whole([x, x])); // to the sample: the margin is long enough for the filters to settle
+  });
+
+  it('counts nothing in silence', () => {
+    expect(sibilantShare([new Float32Array(25 * SR)], SR, 6500, -3)).toBe(0);
   });
 });
 

@@ -10,6 +10,10 @@
 - `apps/web` — Tier 2 React PWA: capability probe, inference worker (onnxruntime-web), server client, stem player, SW.
 - Song key: `dsp/key.ts` (core) + `audio/key-analysis.worker.ts`; mix presets in `audio/mix-logic.ts`.
 - Progressive playback: `dsp/progressive.ts` (core), `liveWavSource`, feeder live mode, `components/ListenWhileWorking.tsx`.
+- Tab Translator Pro (same origin) opens a finished device run straight from OPFS (`device-run/`: `run.json` + `<stem>.wav`, read-only;
+  its `app-stems.js`, 2026-12-25). `apps/web/test/tab-translator-contract.test.ts` pins what it reads. No link to it here yet: the
+  owner keeps it for own use until the htdemucs weights' licence label and public hosting are settled (Tab-Translator-Pro
+  `docs/STEM-SPLITTER-COMPARISON-2026-12-25.md`).
 - `packages/core/src/enhance/` — adaptive cleanup/enhance/master engine (analysis → bounded plan → offline render), UI `#enhance`.
 - `docs/ARCHITECTURE.md` (design + measured numbers), `docs/API.md` (contract). `scripts/fold_webgpu.py`, `scripts/e2e/`.
 - Mobile inference: on-device separation runs in the main app (phones/tablets on the disk path since 2026-11-26); the experimental

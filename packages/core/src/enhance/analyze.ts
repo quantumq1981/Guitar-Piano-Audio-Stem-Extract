@@ -72,7 +72,7 @@ export function validateRecording(rec: Recording): void {
 
 /** The renderer's hum notch design (Q 30, below 0.45 fs), shared so analysis and treatment agree. */
 export function humNotches(hum: HumEstimate, sampleRate: number, q = 30): Biquad[] {
-  const top = Math.min(6, Math.max(2, ...hum.harmonics));
+  const top = Math.min(HUM.maxHarmonic, Math.max(2, ...hum.harmonics));
   const out: Biquad[] = [];
   for (let h = 1; h <= top; h++) if (hum.fundamentalHz * h < sampleRate * 0.45) out.push(notch(hum.fundamentalHz * h, q, sampleRate));
   return out;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HUM, analyzeRecording, applyCascade, detectHum, highpass, planTreatment, peaking } from '../src/index.ts';
+import { ENHANCE_BOUNDS, HUM, analyzeRecording, applyCascade, detectHum, highpass, peaking, planTreatment, renderEnhancement } from '../src/index.ts';
 import type { Recording } from '../src/index.ts';
 import { rng } from './helpers.ts';
 
@@ -11,6 +11,17 @@ const noise = (n: number, amp: number, seed: number): Float32Array => {
   return Float32Array.from({ length: n }, () => amp * (r() * 2 - 1));
 };
 const mono = (x: Float32Array, sampleRate = SR): Recording => ({ channels: [x], sampleRate });
+
+/** Level of a sinusoid at `freq`, dB, away from the ends of the take. */
+function toneDb(x: Float32Array, freq: number): number {
+  let re = 0;
+  let im = 0;
+  for (let i = SR; i < x.length - SR; i++) {
+    re += x[i]! * Math.cos((2 * Math.PI * freq * i) / SR);
+    im += x[i]! * Math.sin((2 * Math.PI * freq * i) / SR);
+  }
+  return 20 * Math.log10((2 * Math.hypot(re, im)) / (x.length - 2 * SR) + 1e-12);
+}
 
 /**
  * Plucked notes (decaying, five partials) from `freqs`, about every `every` seconds. Timing, level and order are
@@ -103,6 +114,19 @@ describe('the hum finding', () => {
     const soft = withHum(0.004).findings.find((f) => f.id === 'hum');
     expect(loud?.severity).toBe('major');
     expect(soft?.severity).toBe('minor');
+  });
+
+  it('is only raised for lines the notches remove, and they remove every one it lists (Codex, PR #49)', () => {
+    const n = 20 * SR;
+    // 420 and 480 Hz are the 7th and 8th overtones of 60: past the last notch, so not something to promise to fix.
+    expect(analyzeRecording(mono(add(sine(n, 420, 0.02), sine(n, 480, 0.02), noise(n, 0.002, 13)))).hum).toBeNull();
+    const rec = mono(add(noise(n, 0.002, 14), ...[1, 2, 3, 4, 5, 6, 7, 8].map((h) => sine(n, 60 * h, 0.01))));
+    const rep = analyzeRecording(rec);
+    const plan = planTreatment(rep, 'pre-separation');
+    const after = renderEnhancement(rec, plan.settings, rep.noiseProfile).channels[0]!;
+    expect(rep.hum!.harmonics).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(ENHANCE_BOUNDS.humHarmonics.max).toBe(HUM.maxHarmonic);
+    for (const h of rep.hum!.harmonics) expect(toneDb(after, 60 * h)).toBeLessThan(toneDb(rec.channels[0]!, 60 * h) - 20);
   });
 
   it('is not raised for a line too quiet to hear, and nothing is notched', () => {

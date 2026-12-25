@@ -134,7 +134,8 @@ measurements that exist in this repo; keep them true when the code moves (they a
   clean GuitarSet acoustic-guitar takes "50 Hz hum" (the guitar's body modes at ~100/200 Hz) and the plan notched them. Now: narrow
   (0.25–0.5 Hz bins), exact (±0.3 %), steady (20th percentile over time + a 0.25 s sag check, so an 808 tuned to 60 Hz isn't hum).
   0/80 false findings, buzz found in 80/80 down to −40 dB. Severity goes by `levelDb` against p95, not by how sharp the line is;
-  under `HUM.audibleDb` (−50) `report.hum` is null. `HumEstimate` gained `levelDb`. Numbers: `docs/ARCHITECTURE.md` §2.6.
+  under `HUM.audibleDb` (−50) `report.hum` is null. `HumEstimate` gained `levelDb`. Detector, plan, slider bound and notches share `HUM.maxHarmonic` (Codex, PR #49:
+  the detector looked further than the notches reach). Numbers: `docs/ARCHITECTURE.md` §2.6.
   Test signals must not be perfectly periodic: a pattern repeating every 1.6 s IS a comb with lines on 50 and 60 Hz.
 - **`denoiseChannel` works in place** (one window of state instead of two float64 copies): bit-identical, `denoise-in-place.test.ts`. `sibilantShare` reads
   20 s blocks (280 → 30 MB for a 4-minute song). Don't bring whole-take working arrays back: phones run this.
